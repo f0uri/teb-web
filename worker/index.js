@@ -17,7 +17,7 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,OPTIONS',
+  'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
   'Access-Control-Allow-Headers': 'content-type',
   'Access-Control-Max-Age': '86400'
 };
@@ -764,6 +764,106 @@ async function authLogout(url, env) {
   });
 }
 
+
+/* ---------- signed-in YouTube Data API ---------- */
+
+async function ytApi(cfg, sid, path, opts) {
+  const t = await accessToken(cfg, sid);
+  if (!t.token) return { error: t.error || 'no token' };
+  const r = await fetch('https://www.googleapis.com/youtube/v3/' + path, Object.assign({
+    headers: Object.assign({ Authorization: 'Bearer ' + t.token }, (opts && opts.headers) || {})
+  }, opts || {}));
+  const text = await r.text();
+  let j = null;
+  try { j = text ? JSON.parse(text) : {}; } catch (e) { j = { raw: text }; }
+  if (!r.ok) return { error: (j.error && j.error.message) || ('api ' + r.status) };
+  return { data: j };
+}
+
+function channelFromSub(item) {
+  const sn = item.snippet || {};
+  const th = sn.thumbnails || {};
+  const av = (th.default && th.default.url) || (th.medium && th.medium.url) || '';
+  return { id: sn.resourceId ? sn.resourceId.channelId : (sn.channelId || ''), title: sn.title || '', avatar: av, at: Date.parse(sn.publishedAt || '') || 0 };
+}
+
+async function mySubscriptions(cfg, sid) {
+  const r = await ytApi(cfg, sid, 'subscriptions?part=snippet&mine=true&maxResults=50&order=alphabetical');
+  if (r.error) return { error: r.error };
+  return { items: (r.data.items || []).map(channelFromSub) };
+}
+
+async function myPlaylists(cfg, sid) {
+  const r = await ytApi(cfg, sid, 'playlists?part=snippet,contentDetails&mine=true&maxResults=50');
+  if (r.error) return { error: r.error };
+  const items = (r.data.items || []).map(function (p) {
+    const th = (p.snippet.thumbnails || {});
+    return {
+      id: p.id,
+      title: p.snippet.title || '',
+      count: (p.contentDetails && p.contentDetails.itemCount) || 0,
+      thumb: (th.medium && th.medium.url) || (th.default && th.default.url) || ''
+    };
+  });
+  return { items: items };
+}
+
+async function playlistItems(cfg, sid, pid) {
+  const r = await ytApi(cfg, sid, 'playlistItems?part=snippet,contentDetails&playlistId=' + encodeURIComponent(pid) + '&maxResults=50');
+  if (r.error) return { error: r.error };
+  const items = (r.data.items || []).map(function (it) {
+    const sn = it.snippet || {};
+    const vid = (sn.resourceId && sn.resourceId.videoId) || '';
+    const th = sn.thumbnails || {};
+    return {
+      id: vid,
+      title: sn.title || '',
+      channel: sn.videoOwnerChannelTitle || '',
+      channelId: sn.videoOwnerChannelId || '',
+      views: '',
+      published: '',
+      duration: -1,
+      live: false,
+      thumb: (th.medium && th.medium.url) || (th.default && th.default.url) || ('https://i.ytimg.com/vi/' + vid + '/mqdefault.jpg'),
+      short: false
+    };
+  }).filter(function (v) { return v.id; });
+  return { items: items };
+}
+
+async function rate(cfg, sid, video, rating) {
+  const r = await ytApi(cfg, sid, 'videos/rate?id=' + encodeURIComponent(video) + '&rating=' + encodeURIComponent(rating), { method: 'POST' });
+  if (r.error) return { error: r.error };
+  return { ok: true, rating: rating };
+}
+
+async function postComment(cfg, sid, video, text) {
+  const body = JSON.stringify({ snippet: { videoId: video, topLevelComment: { snippet: { textOriginal: text } } } });
+  const r = await ytApi(cfg, sid, 'commentThreads?part=snippet', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body
+  });
+  if (r.error) return { error: r.error };
+  return { ok: true };
+}
+
+async function setSubscription(cfg, sid, channel, on) {
+  if (on) {
+    const body = JSON.stringify({ snippet: { resourceId: { kind: 'youtube#channel', channelId: channel } } });
+    const r = await ytApi(cfg, sid, 'subscriptions?part=snippet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body });
+    if (r.error) return { error: r.error };
+    return { ok: true, subscribed: true };
+  }
+  const list = await ytApi(cfg, sid, 'subscriptions?part=id&mine=true&forChannelId=' + encodeURIComponent(channel));
+  if (list.error) return { error: list.error };
+  const first = (list.data.items || [])[0];
+  if (!first) return { ok: true, subscribed: false };
+  const del = await ytApi(cfg, sid, 'subscriptions?id=' + encodeURIComponent(first.id), { method: 'DELETE' });
+  if (del.error) return { error: del.error };
+  return { ok: true, subscribed: false };
+}
+
 /* ---------- http ---------- */
 
 function json(data, maxAge, noStore) {
@@ -865,6 +965,20 @@ export default {
       if (path === '/api/auth/callback') return authCallback(url, env);
       if (path === '/api/auth/me') return authMe(url, env);
       if (path === '/api/auth/logout') return authLogout(url, env);
+      if (path.indexOf('/api/me/') === 0) {
+        const cfg = authConfig(env);
+        if (!cfg.store) return jsonErr(503, 'oauth not configured');
+        const sid = url.searchParams.get('sid') || '';
+        if (!sid) return jsonErr(401, 'no session');
+        const sub = path.slice('/api/me/'.length);
+        if (sub === 'subscriptions') return cached(req, ctx2, await mySubscriptions(cfg, sid), 300, true);
+        if (sub === 'playlists') return cached(req, ctx2, await myPlaylists(cfg, sid), 300, true);
+        if (sub === 'playlist') return cached(req, ctx2, await playlistItems(cfg, sid, url.searchParams.get('id') || ''), 120, true);
+        if (sub === 'like' && req.method === 'POST') return cached(req, ctx2, await rate(cfg, sid, url.searchParams.get('video') || '', url.searchParams.get('rating') || 'like'), 0, true);
+        if (sub === 'comment' && req.method === 'POST') return cached(req, ctx2, await postComment(cfg, sid, url.searchParams.get('video') || '', url.searchParams.get('text') || ''), 0, true);
+        if (sub === 'subscribe' && req.method === 'POST') return cached(req, ctx2, await setSubscription(cfg, sid, url.searchParams.get('channel') || '', url.searchParams.get('on') === '1'), 0, true);
+        return jsonErr(404, 'unknown');
+      }
       return json({ error: 'not found' }, 0);
     } catch (e) {
       return new Response(JSON.stringify({ error: String(e && e.message || e) }), {

@@ -678,7 +678,21 @@
               '</div>';
           }).join('');
           if (!com.querySelector('.citem')) {
-            com.innerHTML = '<div class="sec">التعليقات</div><div id="clist" style="padding:0 var(--pad)"></div><div style="padding:6px var(--pad) 0"><button class="act" id="cmore">المزيد</button></div>';
+            com.innerHTML = '<div class="sec">التعليقات</div>' +
+              (getSid() ? '<div class="cbox"><input id="cinput" type="text" placeholder="أضف تعليقًا" autocomplete="off"><button id="csend">إرسال</button></div>' : '') +
+              '<div id="clist" style="padding:0 var(--pad)"></div><div style="padding:6px var(--pad) 0"><button class="act" id="cmore">المزيد</button></div>';
+            var cs = document.getElementById('csend');
+            if (cs) cs.addEventListener('click', function () {
+              var inp = document.getElementById('cinput');
+              var txt = inp ? inp.value.trim() : '';
+              if (!txt) return;
+              cs.disabled = true;
+              mePost('/api/me/comment', { video: id, text: txt }).then(function (r) {
+                cs.disabled = false;
+                if (r && r.ok) { inp.value = ''; comNext = ''; com.innerHTML = ''; loadComments(); }
+                else { cs.textContent = 'تعذر'; }
+              }).catch(function () { cs.disabled = false; });
+            });
           }
           document.getElementById('clist').insertAdjacentHTML('beforeend', html);
           var more = document.getElementById('cmore');
@@ -703,6 +717,7 @@
           '<div class="wm2">' + esc(meta || '') + '</div></div>' +
         '</div>' +
         '<div class="acts">' +
+          '<button class="act" id="like">أعجبني</button>' +
           '<button class="act" id="share"><svg viewBox="0 0 24 24"><path d="M12 3v12M12 3l-4 4M12 3l4 4M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>مشاركة</button>' +
           '<a class="act" href="https://www.youtube.com/watch?v=' + id + '" target="_blank" rel="noopener"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>يوتيوب</a>' +
         '</div>';
@@ -713,6 +728,17 @@
       }, 12000);
 
       loadComments();
+
+      var lk = document.getElementById('like');
+      if (lk) {
+        var liked = false;
+        lk.addEventListener('click', function () {
+          if (!getSid()) { location.hash = '#/n'; return; }
+          liked = !liked;
+          lk.textContent = liked ? 'أعجبني ✓' : 'أعجبني';
+          mePost('/api/me/like', { video: id, rating: liked ? 'like' : 'none' }).catch(function () {});
+        });
+      }
 
       var sh = document.getElementById('share');
       if (sh) sh.addEventListener('click', function () {
@@ -850,6 +876,9 @@
       return;
     }
     if (path === '/n') return renderNotifs();
+    if (path === '/me') return renderMe();
+    var mp = /^\/p\/([\w-]{10,})$/.exec(path);
+    if (mp) return renderPlaylist(mp[1], params.get('t') || '');
     var mc = /^\/c\/(UC[\w-]{20,})$/.exec(path);
     if (mc) return renderChannel(mc[1], '');
     if (path === '/c') return renderChannel('', params.get('n') || '');
@@ -953,8 +982,31 @@
       });
     }
 
+    if (sid) {
+      meGet('/api/me/subscriptions').then(function (j) {
+        var chans = (j.items || []);
+        if (!chans.length) return;
+        var strip = '<div class="sec">اشتراكاتك</div><div class="chips" style="position:static;height:auto;padding:0 var(--pad);margin-bottom:6px">' +
+          chans.slice(0, 14).map(function (c) {
+            return '<a class="chip" href="#/c/' + esc(c.id) + '"><img src="' + esc(c.avatar) + '" alt="" style="width:16px;height:16px;border-radius:50%;margin-inline-end:5px">' + esc(c.title) + '</a>';
+          }).join('') + '</div>';
+        document.getElementById('nlist').insertAdjacentHTML('beforebegin', strip);
+        if (!getSubs().length) {
+          Promise.all(chans.slice(0, 6).map(function (c) {
+            return worker('/api/uploads?channel=' + encodeURIComponent(c.id)).then(function (u) { return u.items || []; }).catch(function () { return []; });
+          })).then(function (lists) {
+            var all = [];
+            lists.forEach(function (l) { all = all.concat(l); });
+            all.sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+            var box = document.getElementById('nlist');
+            box.innerHTML = '<div class="sec">جديد</div><div style="padding:0 var(--pad)">' + all.slice(0, 30).map(row).join('') + '</div>';
+          });
+        }
+      }).catch(function () {});
+    }
+
     if (!list.length) {
-      document.getElementById('nlist').innerHTML = '<div class="empty">لا اشتراكات</div>';
+      document.getElementById('nlist').innerHTML = document.getElementById('nlist').innerHTML || '<div class="empty">لا اشتراكات</div>';
       return;
     }
     document.getElementById('nlist').innerHTML = '<div class="spin"></div>';
@@ -1048,6 +1100,73 @@
       next = j.next || '';
       if (next) watchMore(grid, more);
     }).catch(function () { fail(grid, function () { renderChannel(id, name); }); });
+  }
+
+  /* ---------------- my account: playlists, watch later ---------------- */
+
+  function meGet(path) {
+    var sid = getSid();
+    if (!sid) return Promise.reject(new Error('signed out'));
+    var sep = path.indexOf('?') >= 0 ? '&' : '?';
+    return worker(path + sep + 'sid=' + encodeURIComponent(sid));
+  }
+  function mePost(path, params) {
+    var sid = getSid();
+    if (!sid) return Promise.reject(new Error('signed out'));
+    var qs = Object.keys(params || {}).map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
+    return fetch(API + path + '?sid=' + encodeURIComponent(sid) + (qs ? '&' + qs : ''), { method: 'POST', credentials: 'omit' })
+      .then(function (r) { return r.json(); });
+  }
+
+  function renderMe() {
+    setView('me');
+    chips.style.display = 'none';
+    view.innerHTML = '<div class="acct" id="acct"><div class="spin" style="margin:10px auto"></div></div><div id="plist"></div>';
+    var acct = document.getElementById('acct');
+    var plist = document.getElementById('plist');
+    var sid = getSid();
+    if (!sid) {
+      view.innerHTML = '<div class="empty">سجّل الدخول من الإشعارات</div>';
+      return;
+    }
+    worker('/api/auth/me?sid=' + encodeURIComponent(sid)).then(function (me) {
+      acct.innerHTML =
+        '<div class="chrow">' +
+          '<div class="av big">' + (me.avatar ? '<img src="' + esc(me.avatar) + '" alt="">' : '') + '</div>' +
+          '<div style="flex:1;min-width:0"><div class="chname" dir="auto">' + esc(me.title || '') + '</div>' +
+          '<div class="chsub">' + esc(me.subs ? Number(me.subs).toLocaleString('ar') + ' مشترك' : '') + '</div></div>' +
+        '</div>';
+    }).catch(function () {});
+
+    meGet('/api/me/playlists').then(function (j) {
+      var items = j.items || [];
+      if (!items.length) { plist.innerHTML = '<div class="empty">لا قوائم</div>'; return; }
+      var html = items.map(function (p) {
+        return '<a class="card" href="#/p/' + esc(p.id) + '?t=' + encodeURIComponent(p.title) + '">' +
+          '<div class="thumb"><img loading="lazy" src="' + esc(p.thumb) + '" alt=""></div>' +
+          '<div class="ct" dir="auto">' + esc(p.title) + '</div>' +
+          '<div class="cmeta"><span class="cm vw">' + esc(String(p.count)) + ' فيديو</span></div>' +
+          '</a>';
+      }).join('');
+      plist.innerHTML = '<div class="sec">قوائم التشغيل</div><div class="grid" style="padding:0 var(--pad)">' + html + '</div>';
+    }).catch(function () { plist.innerHTML = '<div class="empty">تعذر تحميل القوائم</div>'; });
+  }
+
+  function renderPlaylist(id, title) {
+    setView('me');
+    chips.style.display = 'none';
+    view.innerHTML = '<div class="sec" dir="auto">' + esc(title || '') + '</div><div class="grid" id="grid">' + skels(6) + '</div>';
+    var grid = document.getElementById('grid');
+    meGet('/api/me/playlist?id=' + encodeURIComponent(id)).then(function (j) {
+      var items = (j.items || []).map(function (v) { return v; });
+      if (!items.length) { grid.innerHTML = '<div class="empty">لا فيديوهات</div>'; return; }
+      grid.innerHTML = items.map(function (v) {
+        return card({
+          id: v.id, title: v.title, channel: v.channel, channelId: v.channelId,
+          views: '', published: '', duration: v.duration, thumb: v.thumb, live: false
+        });
+      }).join('');
+    }).catch(function () { fail(grid, function () { renderPlaylist(id, title); }); });
   }
 
   /* ---------------- refresh ---------------- */
