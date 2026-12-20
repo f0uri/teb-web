@@ -1,6 +1,6 @@
 /* TEB service worker */
-var CACHE = 'teb-v21';
-var SHELL = ['./', './index.html', './app.css?v=22', './app.js?v=22', './manifest.webmanifest', './icons/icon-192.png'];
+var CACHE = 'teb-v22';
+var SHELL = ['./', './index.html', './app.css?v=23', './app.js?v=23', './manifest.webmanifest', './icons/icon-192.png'];
 
 var BLOCK = [
   'doubleclick.net', 'googlesyndication.com', 'googleadservices.com',

@@ -657,6 +657,24 @@
 
     var comNext = '';
     var comLoading = false;
+    function cboxHtml() {
+      return '<div class="cbox"><input id="cinput" type="text" placeholder="أضف تعليقًا" autocomplete="off"><button id="csend">إرسال</button></div>';
+    }
+    function wireCbox() {
+      var cs = document.getElementById('csend');
+      if (!cs) return;
+      cs.addEventListener('click', function () {
+        var inp = document.getElementById('cinput');
+        var txt = inp ? inp.value.trim() : '';
+        if (!txt) return;
+        cs.disabled = true;
+        mePost('/api/me/comment', { video: id, text: txt }).then(function (r) {
+          cs.disabled = false;
+          if (r && r.ok) { inp.value = ''; comNext = ''; com.innerHTML = ''; loadComments(); }
+          else { cs.textContent = 'تعذر'; }
+        }).catch(function () { cs.disabled = false; cs.textContent = 'تعذر'; });
+      });
+    }
     function loadComments() {
       if (comLoading) return;
       comLoading = true;
@@ -665,7 +683,10 @@
           var items = j.items || [];
           comNext = j.next || '';
           if (!items.length && !comNext) {
-            if (!com.querySelector('.citem')) com.innerHTML = '';
+            if (!com.querySelector('.citem')) {
+              com.innerHTML = getSid() ? ('<div class="sec">التعليقات</div>' + cboxHtml()) : '';
+              wireCbox();
+            }
             comLoading = false;
             return;
           }
@@ -679,20 +700,9 @@
           }).join('');
           if (!com.querySelector('.citem')) {
             com.innerHTML = '<div class="sec">التعليقات</div>' +
-              (getSid() ? '<div class="cbox"><input id="cinput" type="text" placeholder="أضف تعليقًا" autocomplete="off"><button id="csend">إرسال</button></div>' : '') +
+              (getSid() ? cboxHtml() : '') +
               '<div id="clist" style="padding:0 var(--pad)"></div><div style="padding:6px var(--pad) 0"><button class="act" id="cmore">المزيد</button></div>';
-            var cs = document.getElementById('csend');
-            if (cs) cs.addEventListener('click', function () {
-              var inp = document.getElementById('cinput');
-              var txt = inp ? inp.value.trim() : '';
-              if (!txt) return;
-              cs.disabled = true;
-              mePost('/api/me/comment', { video: id, text: txt }).then(function (r) {
-                cs.disabled = false;
-                if (r && r.ok) { inp.value = ''; comNext = ''; com.innerHTML = ''; loadComments(); }
-                else { cs.textContent = 'تعذر'; }
-              }).catch(function () { cs.disabled = false; });
-            });
+            wireCbox();
           }
           document.getElementById('clist').insertAdjacentHTML('beforeend', html);
           var more = document.getElementById('cmore');
