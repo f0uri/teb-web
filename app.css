@@ -240,3 +240,7 @@ body[data-view="search"] main{padding-top:calc(var(--top) + 52px + 108px)}
 .anote{font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.6}
 .abtns{display:flex;gap:8px;flex-wrap:wrap}
 .abtns .subbtn{height:32px}
+
+/* ---------- account chip in the bar ---------- */
+.ic.has-av{background:rgba(255,255,255,.08)}
+.ic.has-av img{width:24px;height:24px;border-radius:50%;object-fit:cover}

@@ -860,6 +860,7 @@
   }
 
   function route() {
+    paintAcct();
     if (document.body.dataset.view === 'watch') stashMini();
     stopAll();
     unwatchMore();
@@ -911,10 +912,44 @@
   function signOut() {
     var sid = getSid();
     setSid('');
+    setMe(null);
+    paintAcct();
     if (sid) {
       fetch(API + '/api/auth/logout?sid=' + encodeURIComponent(sid), { credentials: 'omit' }).catch(function () {});
     }
     renderNotifs();
+  }
+
+  var MEKEY = 'teb:me';
+  function getMe() {
+    try { return JSON.parse(localStorage.getItem(MEKEY) || 'null'); } catch (e) { return null; }
+  }
+  function setMe(v) {
+    try {
+      if (v) localStorage.setItem(MEKEY, JSON.stringify({ title: v.title || '', avatar: v.avatar || '' }));
+      else localStorage.removeItem(MEKEY);
+    } catch (e) {}
+  }
+  function paintAcct() {
+    var a = document.getElementById('acctbtn');
+    if (!a) return;
+    var sid = getSid();
+    var me = getMe();
+    var person = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.4" r="3.9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4.6 20.4c.5-3.6 3.7-5.7 7.4-5.7s6.9 2.1 7.4 5.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+    if (!sid) {
+      a.classList.remove('has-av');
+      a.innerHTML = person;
+      a.setAttribute('href', '#/n');
+      return;
+    }
+    a.setAttribute('href', '#/me');
+    if (me && me.avatar) {
+      a.classList.add('has-av');
+      a.innerHTML = '<img src="' + esc(me.avatar) + '" alt="">';
+    } else {
+      a.classList.remove('has-av');
+      a.innerHTML = person;
+    }
   }
 
   /* ---------------- subscriptions (local) ---------------- */
@@ -1134,7 +1169,8 @@
     }
     if (!sid) { again(); return; }
     worker('/api/auth/me?sid=' + encodeURIComponent(sid)).then(function (me) {
-      if (!me || !me.signedIn) { setSid(''); again(); return; }
+      if (!me || !me.signedIn) { setSid(''); setMe(null); again(); return; }
+      setMe(me); paintAcct();
       Promise.all([
         meGet('/api/me/subscriptions').catch(function () { return { error: 'net' }; }),
         meGet('/api/me/playlists').catch(function () { return { error: 'net' }; })
@@ -1180,6 +1216,7 @@
       return;
     }
     worker('/api/auth/me?sid=' + encodeURIComponent(sid)).then(function (me) {
+      setMe(me); paintAcct();
       acct.innerHTML =
         '<div class="chrow">' +
           '<div class="av big">' + (me.avatar ? '<img src="' + esc(me.avatar) + '" alt="">' : '') + '</div>' +
