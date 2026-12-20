@@ -216,7 +216,7 @@
     var d = v.live
       ? '<span class="dur live">مباشر</span>'
       : (v.duration > 0 ? '<span class="dur">' + esc(dur(v.duration)) + '</span>' : '');
-    var meta = [v.channel, v.views, v.published].filter(Boolean).join(' · ');
+    var meta = [v.channel, v.views].filter(Boolean).join(' · ');
     return '<a class="card" href="#/w/' + v.id + '">' +
       '<div class="thumb"><img loading="lazy" decoding="async" width="320" height="180" src="' + esc(v.thumb) + '" alt="">' + d + '</div>' +
       '<div class="ct" dir="auto">' + esc(v.title) + '</div>' +
