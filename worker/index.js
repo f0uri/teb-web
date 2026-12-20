@@ -80,6 +80,7 @@ function walk(node, out) {
   if (node.reelItemWatchResponse) out.push({ kind: 'ri', d: node.reelItemWatchResponse });
   if (node.reelItemRenderer) out.push({ kind: 'r', d: node.reelItemRenderer });
   if (node.shortsLockupViewModel) out.push({ kind: 's', d: node.shortsLockupViewModel });
+  if (node.lockupViewModel) out.push({ kind: 'l', d: node.lockupViewModel });
   for (const k in node) {
     if (k === 'videoRenderer' || k === 'reelItemRenderer' || k === 'shortsLockupViewModel') continue;
     walk(node[k], out);
@@ -102,7 +103,7 @@ function fromVideoRenderer(d) {
     channelId: (d.ownerText && d.ownerText.runs && d.ownerText.runs[0] && d.ownerText.runs[0].navigationEndpoint &&
       d.ownerText.runs[0].navigationEndpoint.browseEndpoint &&
       d.ownerText.runs[0].navigationEndpoint.browseEndpoint.browseId) || '',
-    views: (txt(d.viewCountText) + ' ' + txt(d.shortViewCountText)).trim(),
+    views: txt(d.viewCountText) || txt(d.shortViewCountText),
     published: txt(d.publishedTimeText),
     duration: seconds(txt(d.lengthText)),
     live: badge.indexOf('LIVE') >= 0 || overlay.indexOf('LIVE') >= 0,
@@ -129,6 +130,37 @@ function fromReel(d) {
   };
 }
 
+function fromLockup(d) {
+  if (!d || !d.contentId) return null;
+  if (d.contentType && d.contentType !== 'LOCKUP_CONTENT_TYPE_VIDEO') return null;
+  const md = (d.metadata && d.metadata.lockupMetadataViewModel) || {};
+  const title = (md.title && md.title.content) || '';
+  const parts = [];
+  (((md.metadata || {}).metadataRows) || []).forEach(function (r) {
+    ((r.metadataParts) || []).forEach(function (p) {
+      if (p.text && p.text.content) parts.push(p.text.content);
+    });
+  });
+  const srcs = ((((d.contentImage || {}).thumbnailViewModel || {}).image) || {}).sources || [];
+  const thumb = srcs.length ? srcs[srcs.length - 1].url : '';
+  let duration = -1;
+  const overlays = JSON.stringify(((d.contentImage || {}).thumbnailViewModel || {}).overlays || '');
+  const m = /"(\d{1,2}:\d{2}(?::\d{2})?)"/.exec(overlays);
+  if (m) duration = seconds(m[1]);
+  return {
+    id: d.contentId,
+    title: title,
+    channel: parts[0] || '',
+    channelId: '',
+    views: parts[1] || '',
+    published: parts[2] || '',
+    duration: duration,
+    live: false,
+    thumb: thumb,
+    short: false
+  };
+}
+
 function fromReelItem(d) {
   const ep = d.reelWatchEndpoint || (d.playerResponse && null);
   const header = d.reelPlayerHeaderRenderer || {};
@@ -150,17 +182,25 @@ function fromReelItem(d) {
 }
 
 function fromShortsLockup(d) {
-  const id = (d.entityId || '').replace('shorts-shelf-item-', '') || (d.onTap && d.onTap.innertubeCommand &&
-    d.onTap.innertubeCommand.reelWatchEndpoint && d.onTap.innertubeCommand.reelWatchEndpoint.videoId) || '';
+  const ep = (d.onTap && d.onTap.innertubeCommand && d.onTap.innertubeCommand.reelWatchEndpoint) || {};
+  const id = (ep.videoId) || (d.entityId || '').replace('shorts-shelf-item-', '');
   if (!id) return null;
-  const thumbs = (d.thumbnail && d.thumbnail.sources) || (d.thumbnail && d.thumbnail.thumbnails) || [];
-  const thumb = thumbs.length ? thumbs[0].url : '';
+  const thumbs = (ep.thumbnail && ep.thumbnail.thumbnails) || [];
+  const thumb = thumbs.length ? thumbs[thumbs.length - 1].url : '';
+  const acc = d.accessibilityText || '';
+  const bits = acc.split(/\u060C|,/).map(function (x) { return x.trim(); }).filter(Boolean);
+  let title = bits.length ? bits[0] : '';
+  let views = '';
+  for (let i = 1; i < bits.length; i++) {
+    if (/مشاهدة|views/.test(bits[i])) { views = bits[i]; break; }
+  }
+  title = title.replace(/\s*[-–]\s*$/, '');
   return {
     id: id,
-    title: txt(d.overlayMetadata && d.overlayMetadata.primaryText) || '',
-    channel: txt(d.overlayMetadata && d.overlayMetadata.secondaryText) || '',
+    title: title,
+    channel: '',
     channelId: '',
-    views: '',
+    views: views,
     published: '',
     duration: -1,
     live: false,
@@ -175,6 +215,7 @@ function collect(json) {
   walk(json, []).forEach(function (n) {
     let v = null;
     if (n.kind === 'v') v = fromVideoRenderer(n.d);
+    else if (n.kind === 'l') v = fromLockup(n.d);
     else if (n.kind === 'ri') v = fromReelItem(n.d);
     else if (n.kind === 'r') v = fromReel(n.d);
     else if (n.kind === 's') v = fromShortsLockup(n.d);
@@ -238,10 +279,27 @@ async function search(q, cursor, hl, gl) {
   return { items: collect(j), next: findToken(j) };
 }
 
+const SHORTS_Q = ['#shorts', 'شورتس', 'تيك توك', 'funny shorts', 'satisfying', 'ميمز عربية', 'shorts dance', 'shorts cooking'];
+
 async function shorts(cursor, hl, gl) {
-  const j = await innertube('reel/reel_watch_sequence', Object.assign({ context: ctx(hl, gl) }, cursor ? { continuation: cursor } : { videoId: 'QZ4fC4y8Nl0' }));
-  const items = collect(j).filter(function (v) { return v.short; });
-  return { items: items, next: findToken(j) };
+  const start = Math.max(0, parseInt(cursor, 10) || 0);
+  const batch = SHORTS_Q.slice(start, start + 2);
+  if (!batch.length) return { items: [], next: '' };
+  const pages = await Promise.all(batch.map(function (q) {
+    return innertube('search', { context: ctx(hl, gl), query: q }).catch(function () { return null; });
+  }));
+  const out = [];
+  const seen = Object.create(null);
+  pages.forEach(function (j) {
+    if (!j) return;
+    collect(j).forEach(function (v) {
+      if (!v || !v.short || seen[v.id]) return;
+      seen[v.id] = 1;
+      out.push(v);
+    });
+  });
+  const next = start + 2 < SHORTS_Q.length ? String(start + 2) : '';
+  return { items: out, next: next };
 }
 
 async function video(id, hl, gl) {

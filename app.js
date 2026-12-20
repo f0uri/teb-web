@@ -2,10 +2,10 @@
 (function () {
   'use strict';
 
-  var INSTANCES = [
+  var API = 'https://teb-api.mansouriyoussef070.workers.dev';
+  var PIPED = [
     'https://api.piped.private.coffee',
-    'https://pipedapi.ducks.party',
-    'https://pipedapi.kavin.rocks'
+    'https://pipedapi.ducks.party'
   ];
   var TTL = 5 * 60 * 1000;
   var mem = Object.create(null);
@@ -53,30 +53,14 @@
     if (mi >= 1) return 'قبل ' + Math.floor(mi) + ' دقيقة';
     return 'الآن';
   }
-  function oembed(id) {
-    var key = 'oe:' + id;
-    var c = readCache(key);
-    if (c && Date.now() - c.t < 86400000) return Promise.resolve(c.v);
-    return fetch('https://www.youtube.com/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id) + '&format=json', {
-      credentials: 'omit'
-    }).then(function (r) {
-      if (!r.ok) throw new Error('oembed ' + r.status);
-      return r.json();
-    }).then(function (v) {
-      var rec = { t: Date.now(), v: v };
-      mem[key] = rec;
-      try { localStorage.setItem('teb:c:' + key, JSON.stringify(rec)); } catch (e) {}
-      return v;
-    });
-  }
-
   function embed(id, extra) {
     return 'https://www.youtube-nocookie.com/embed/' + id +
       '?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&fs=1&color=white' +
       '&enablejsapi=1&origin=' + encodeURIComponent(location.origin) + (extra || '');
   }
 
-  /* one audio source at a time: pause and mute every other player */
+  /* ---------------- audio: one player at a time ---------------- */
+
   function yt(iframe, func) {
     try {
       iframe.contentWindow.postMessage(JSON.stringify({ event: 'command', func: func, args: [] }), '*');
@@ -130,10 +114,6 @@
 
   /* ---------------- data ---------------- */
 
-  function lastGood() {
-    try { return localStorage.getItem('teb:inst') || INSTANCES[0]; } catch (e) { return INSTANCES[0]; }
-  }
-
   function readCache(key) {
     if (mem[key]) return mem[key];
     try {
@@ -144,85 +124,107 @@
       return rec;
     } catch (e) { return null; }
   }
+  function writeCache(key, v) {
+    var rec = { t: Date.now(), v: v };
+    mem[key] = rec;
+    try { localStorage.setItem('teb:c:' + key, JSON.stringify(rec)); } catch (e) {}
+  }
 
-  function api(path, ttl) {
-    ttl = ttl == null ? TTL : ttl;
-    var cached = readCache(path);
-    if (cached && Date.now() - cached.t < ttl) return Promise.resolve(cached.v);
+  function worker(path) {
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 9000) : null;
+    return fetch(API + path, {
+      signal: ctrl ? ctrl.signal : undefined,
+      credentials: 'omit',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (r) {
+      if (timer) clearTimeout(timer);
+      if (!r.ok) throw new Error('api ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      if (j && j.error) throw new Error(j.error);
+      return j;
+    });
+  }
 
-    var order = [lastGood()].concat(INSTANCES.filter(function (i) { return i !== lastGood(); }));
+  function piped(path) {
     var i = 0;
-
     function attempt() {
-      if (i >= order.length) {
-        if (cached) return Promise.resolve(cached.v);
-        return Promise.reject(new Error('offline'));
-      }
-      var base = order[i++];
+      if (i >= PIPED.length) return Promise.reject(new Error('offline'));
+      var base = PIPED[i++];
       var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 9000) : null;
-      return fetch(base + path, {
-        signal: ctrl ? ctrl.signal : undefined,
-        headers: { 'Accept': 'application/json' },
-        credentials: 'omit',
-        mode: 'cors'
-      }).then(function (r) {
-        if (timer) clearTimeout(timer);
-        if (!r.ok) throw new Error('http ' + r.status);
-        return r.json();
-      }).then(function (v) {
-        if (v && v.error) throw new Error(v.error);
-        try { localStorage.setItem('teb:inst', base); } catch (e) {}
-        var rec = { t: Date.now(), v: v };
-        mem[path] = rec;
-        try { localStorage.setItem('teb:c:' + path, JSON.stringify(rec)); } catch (e) {}
-        return v;
-      }).catch(function () {
-        if (timer) clearTimeout(timer);
-        return attempt();
-      });
+      return fetch(base + path, { signal: ctrl ? ctrl.signal : undefined, credentials: 'omit' })
+        .then(function (r) {
+          if (timer) clearTimeout(timer);
+          if (!r.ok) throw new Error('http ' + r.status);
+          return r.json();
+        })
+        .then(function (v) {
+          if (v && v.error) throw new Error(v.error);
+          return v;
+        })
+        .catch(function () { if (timer) clearTimeout(timer); return attempt(); });
     }
     return attempt();
   }
 
-  function norm(items) {
-    var out = [];
-    (items || []).forEach(function (v) {
-      if (!v || !v.url) return;
-      var id = vidOf(v.url);
-      if (!id) return;
-      out.push({
-        id: id,
-        title: v.title || '',
-        channel: v.uploaderName || '',
-        avatar: v.uploaderAvatar || '',
-        views: v.views,
-        duration: v.duration,
-        uploaded: v.uploaded
+  function mapWorker(it) {
+    return {
+      id: it.id,
+      title: it.title || '',
+      channel: it.channel || '',
+      views: (it.views || '').split(' مشاهدة')[0].trim() ? ((it.views || '').split(' مشاهدة')[0].trim() + ' مشاهدة') : '',
+      published: it.published || '',
+      duration: typeof it.duration === 'number' ? it.duration : -1,
+      thumb: it.thumb || thumb(it.id),
+      live: !!it.live
+    };
+  }
+  function mapPiped(v) {
+    var id = vidOf(v.url);
+    return {
+      id: id,
+      title: v.title || '',
+      channel: v.uploaderName || '',
+      views: v.views >= 0 ? num(v.views) : '',
+      published: v.uploaded > 0 ? ago(v.uploaded) : '',
+      duration: v.duration,
+      thumb: thumb(id),
+      live: v.duration === -1
+    };
+  }
+
+  function loadFeed(path, pipedPath) {
+    return worker(path).then(function (j) {
+      return { items: (j.items || []).map(mapWorker), next: j.next || '' };
+    }).catch(function () {
+      if (!pipedPath) return { items: [], next: '' };
+      return piped(pipedPath).then(function (j) {
+        var list = Array.isArray(j) ? j : (j.items || []);
+        return { items: list.map(mapPiped), next: '' };
       });
     });
-    return out;
   }
 
   /* ---------------- views: pieces ---------------- */
 
   function card(v) {
-    var d = v.duration > 0
-      ? '<span class="dur">' + esc(dur(v.duration)) + '</span>'
-      : (v.duration === -1 ? '<span class="dur live">مباشر</span>' : '');
-    var meta = [v.channel, v.views >= 0 ? num(v.views) : '', v.uploaded > 0 ? ago(v.uploaded) : '']
-      .filter(Boolean).join(' · ');
+    var d = v.live
+      ? '<span class="dur live">مباشر</span>'
+      : (v.duration > 0 ? '<span class="dur">' + esc(dur(v.duration)) + '</span>' : '');
+    var meta = [v.channel, v.views, v.published].filter(Boolean).join(' · ');
     return '<a class="card" href="#/w/' + v.id + '">' +
-      '<div class="thumb"><img loading="lazy" decoding="async" width="320" height="180" src="' + thumb(v.id) + '" alt="">' + d + '</div>' +
+      '<div class="thumb"><img loading="lazy" decoding="async" width="320" height="180" src="' + esc(v.thumb) + '" alt="">' + d + '</div>' +
       '<div class="ct" dir="auto">' + esc(v.title) + '</div>' +
       '<div class="cm">' + esc(meta) + '</div>' +
       '</a>';
   }
 
   function row(v) {
-    var meta = [v.channel, v.views >= 0 ? num(v.views) : ''].filter(Boolean).join(' · ');
+    var meta = [v.channel, v.views].filter(Boolean).join(' · ');
     return '<a class="row" href="#/w/' + v.id + '">' +
-      '<div class="thumb"><img loading="lazy" decoding="async" width="320" height="180" src="' + thumb(v.id) + '" alt=""></div>' +
+      '<div class="thumb"><img loading="lazy" decoding="async" width="320" height="180" src="' + esc(v.thumb) + '" alt=""></div>' +
       '<div class="rt"><div class="ct" dir="auto">' + esc(v.title) + '</div><div class="cm">' + esc(meta) + '</div></div>' +
       '</a>';
   }
@@ -240,6 +242,26 @@
       '<div><button class="retry">إعادة المحاولة</button></div></div>';
     var b = el.querySelector('.retry');
     if (b) b.addEventListener('click', retry);
+  }
+
+  /* infinite scroll: one sentinel per list */
+  var sentinel = null;
+  var sentinelObs = null;
+  function watchMore(el, onMore) {
+    if (sentinelObs) sentinelObs.disconnect();
+    sentinel = document.createElement('div');
+    sentinel.style.height = '1px';
+    el.appendChild(sentinel);
+    if (!('IntersectionObserver' in window)) return;
+    sentinelObs = new IntersectionObserver(function (entries) {
+      if (entries[0].isIntersecting) onMore();
+    }, { rootMargin: '600px 0px' });
+    sentinelObs.observe(sentinel);
+  }
+  function unwatchMore() {
+    if (sentinelObs) { sentinelObs.disconnect(); sentinelObs = null; }
+    if (sentinel && sentinel.parentNode) sentinel.parentNode.removeChild(sentinel);
+    sentinel = null;
   }
 
   /* ---------------- home ---------------- */
@@ -281,10 +303,12 @@
     view.innerHTML = '<div class="grid" id="grid">' + skels(8) + '</div>';
     var grid = document.getElementById('grid');
     var seen = Object.create(null);
+    var next = '';
+    var loading = false;
 
-    function append(list) {
+    function append(items) {
       var html = '';
-      list.forEach(function (v) {
+      items.forEach(function (v) {
         if (seen[v.id]) return;
         seen[v.id] = 1;
         html += card(v);
@@ -293,32 +317,34 @@
       return !!html;
     }
 
-    function start() {
-      if (q) {
-        return api('/search?q=' + encodeURIComponent(q) + '&filter=videos').then(function (d) {
-          grid.innerHTML = '';
-          if (!append(norm(d.items))) grid.innerHTML = '<div class="empty">لا نتائج</div>';
-        });
-      }
-      return api('/trending?region=MA').then(function (d) {
-        grid.innerHTML = '';
-        append(norm(d));
-        // progressive: more rows after first paint
-        ['أغاني عربية', 'ألعاب', 'تقنية'].forEach(function (t) {
-          api('/search?q=' + encodeURIComponent(t) + '&filter=videos').then(function (r) {
-            append(norm(r.items));
-          }).catch(function () {});
-        });
-      });
+    function more() {
+      if (loading || !next) return;
+      loading = true;
+      var path = q ? '/api/search?q=' + encodeURIComponent(q) + '&cursor=' + encodeURIComponent(next)
+                   : '/api/home?cursor=' + encodeURIComponent(next);
+      loadFeed(path, null).then(function (d) {
+        next = d.next || '';
+        append(d.items);
+        loading = false;
+        if (next) watchMore(grid, more); else unwatchMore();
+      }).catch(function () { loading = false; });
     }
 
-    start().catch(function () { fail(grid, renderHome); });
+    var first = q
+      ? loadFeed('/api/search?q=' + encodeURIComponent(q), '/search?q=' + encodeURIComponent(q) + '&filter=videos')
+      : loadFeed('/api/home', '/trending?region=MA');
+
+    first.then(function (d) {
+      grid.innerHTML = '';
+      if (!append(d.items)) { grid.innerHTML = '<div class="empty">لا نتائج</div>'; return; }
+      next = d.next || '';
+      if (next) watchMore(grid, more);
+    }).catch(function () { fail(grid, renderHome); });
   }
 
   /* ---------------- search ---------------- */
 
   var RECENT_KEY = 'teb:recent';
-
   function recent() {
     try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch (e) { return []; }
   }
@@ -356,11 +382,37 @@
       setTimeout(function () { input.focus(); }, 120);
     } else {
       results.innerHTML = '<div class="grid" id="grid">' + skels(6) + '</div>';
-      api('/search?q=' + encodeURIComponent(q) + '&filter=videos').then(function (d) {
-        var list = norm(d.items);
-        results.innerHTML = list.length
-          ? '<div class="grid">' + list.map(card).join('') + '</div>'
-          : '<div class="empty">لا نتائج</div>';
+      var grid = document.getElementById('grid');
+      var seen = Object.create(null);
+      var next = '';
+      var loading = false;
+
+      function append(items) {
+        var html = '';
+        items.forEach(function (v) {
+          if (seen[v.id]) return;
+          seen[v.id] = 1;
+          html += card(v);
+        });
+        if (html) grid.insertAdjacentHTML('beforeend', html);
+        return !!html;
+      }
+      function more() {
+        if (loading || !next) return;
+        loading = true;
+        loadFeed('/api/search?q=' + encodeURIComponent(q) + '&cursor=' + encodeURIComponent(next), null).then(function (d) {
+          next = d.next || '';
+          append(d.items);
+          loading = false;
+          if (next) watchMore(grid, more); else unwatchMore();
+        }).catch(function () { loading = false; });
+      }
+
+      loadFeed('/api/search?q=' + encodeURIComponent(q), '/search?q=' + encodeURIComponent(q) + '&filter=videos').then(function (d) {
+        grid.innerHTML = '';
+        if (!append(d.items)) { grid.innerHTML = '<div class="empty">لا نتائج</div>'; return; }
+        next = d.next || '';
+        if (next) watchMore(grid, more);
       }).catch(function () { fail(results, function () { renderSearch(q); }); });
     }
 
@@ -376,6 +428,18 @@
   }
 
   /* ---------------- watch ---------------- */
+
+  function oembed(id) {
+    var key = 'oe:' + id;
+    var c = readCache(key);
+    if (c && Date.now() - c.t < 86400000) return Promise.resolve(c.v);
+    return fetch('https://www.youtube.com/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id) + '&format=json', {
+      credentials: 'omit'
+    }).then(function (r) {
+      if (!r.ok) throw new Error('oembed ' + r.status);
+      return r.json();
+    }).then(function (v) { writeCache(key, v); return v; });
+  }
 
   function renderWatch(id) {
     setView('watch');
@@ -396,16 +460,17 @@
       wf.addEventListener('load', function () { activeFrame = wf; pauseOthers(wf); });
     }
 
-    function paint(title, author, avatar) {
+    function paint(title, channel, meta, avatar) {
       body.innerHTML =
         '<div class="wt" dir="auto">' + esc(title) + '</div>' +
         '<div class="wrow">' +
           '<div class="av">' + (avatar ? '<img loading="lazy" src="' + esc(avatar) + '" alt="">' : '') + '</div>' +
-          '<div style="min-width:0"><div class="wn">' + esc(author || '') + '</div>' +
-          '<div class="wm2"><a href="https://www.youtube.com/watch?v=' + id + '" target="_blank" rel="noopener">يوتيوب</a></div></div>' +
+          '<div style="min-width:0"><div class="wn" dir="auto">' + esc(channel || '') + '</div>' +
+          '<div class="wm2">' + esc(meta || '') + '</div></div>' +
         '</div>' +
         '<div class="acts">' +
           '<button class="act" id="share"><svg viewBox="0 0 24 24"><path d="M12 3v12M12 3l-4 4M12 3l4 4M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>مشاركة</button>' +
+          '<a class="act" href="https://www.youtube.com/watch?v=' + id + '" target="_blank" rel="noopener"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>يوتيوب</a>' +
         '</div>';
 
       var sh = document.getElementById('share');
@@ -416,26 +481,21 @@
       });
     }
 
-    oembed(id).then(function (m) {
-      paint(m.title, m.author_name, '');
-      var q = (m.author_name || m.title || '').trim();
-      if (!q) return;
-      return api('/search?q=' + encodeURIComponent(q) + '&filter=videos').then(function (d) {
-        var list = norm(d.items).filter(function (v) { return v.id !== id; }).slice(0, 12);
-        var av = null;
-        (d.items || []).forEach(function (it) {
-          if (!av && it && it.uploaderAvatar && it.uploaderName === m.author_name) av = it.uploaderAvatar;
-        });
-        if (av) {
-          var box = document.querySelector('.wrow .av');
-          if (box) box.innerHTML = '<img loading="lazy" src="' + esc(av) + '" alt="">';
-        }
-        if (list.length) {
-          rel.innerHTML = '<div class="sec">التالي</div><div style="padding:0 var(--pad)">' + list.map(row).join('') + '</div>';
-        }
-      });
+    worker('/api/video?id=' + encodeURIComponent(id)).then(function (v) {
+      var meta = [v.views, v.published, v.likes ? v.likes + ' إعجاب' : ''].filter(Boolean).join(' · ');
+      paint(v.title || id, v.channel, meta, v.avatar);
+      var list = (v.related || []).map(mapWorker).slice(0, 20);
+      if (list.length) {
+        rel.innerHTML = '<div class="sec">التالي</div><div style="padding:0 var(--pad)">' + list.map(row).join('') + '</div>';
+      }
     }).catch(function () {
-      paint(id, '');
+      oembed(id).then(function (m) {
+        paint(m.title, m.author_name, '');
+        return loadFeed('/api/search?q=' + encodeURIComponent(m.author_name || m.title || '') + '', '/search?q=' + encodeURIComponent(m.author_name || '') + '&filter=videos').then(function (d) {
+          var list = d.items.filter(function (x) { return x.id !== id; }).slice(0, 12);
+          if (list.length) rel.innerHTML = '<div class="sec">التالي</div><div style="padding:0 var(--pad)">' + list.map(row).join('') + '</div>';
+        });
+      }).catch(function () { paint(id, '', ''); });
     });
   }
 
@@ -446,52 +506,67 @@
     chips.style.display = 'none';
     view.innerHTML = '<div class="shorts" id="shorts"><div class="spin"></div></div>';
     var box = document.getElementById('shorts');
+    var next = '';
+    var loading = false;
+    var seen = Object.create(null);
+    var active = null;
+    var io = null;
 
-    var queries = q ? [q] : ['#shorts', 'شورتس', 'tiktok', 'reels', 'satisfying'];
-    Promise.all(queries.map(function (t) {
-      return api('/search?q=' + encodeURIComponent(t) + '&filter=videos').then(function (d) { return norm(d.items); }).catch(function () { return []; });
-    })).then(function (lists) {
-      var all = [];
-      var seen = Object.create(null);
-      lists.forEach(function (l) {
-        l.forEach(function (v) {
-          if (seen[v.id]) return;
-          if (!(v.duration > 0 && v.duration <= 180)) return;
-          seen[v.id] = 1;
-          all.push(v);
+    function observe() {
+      if (!('IntersectionObserver' in window)) return;
+      if (io) io.disconnect();
+      io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          var f = en.target.querySelector('iframe');
+          if (!f) return;
+          if (en.isIntersecting && en.intersectionRatio >= 0.55) { active = f; activate(f); }
+          else if (en.intersectionRatio < 0.1) {
+            yt(f, 'pauseVideo'); yt(f, 'mute');
+            if (active === f) active = null;
+          }
         });
-      });
-      for (var i = all.length - 1; i > 0; i--) {
-        var j = Math.floor(Math.random() * (i + 1));
-        var t = all[i]; all[i] = all[j]; all[j] = t;
-      }
-      if (!all.length) { box.innerHTML = '<div class="empty">لا نتائج</div>'; return; }
+      }, { root: box, threshold: [0, 0.1, 0.55] });
+      Array.prototype.forEach.call(box.querySelectorAll('.short'), function (s) { io.observe(s); });
+    }
 
-      box.innerHTML = all.map(function (v) {
-        return '<section class="short" data-id="' + v.id + '">' +
+    function add(items) {
+      var html = '';
+      items.forEach(function (v) {
+        if (seen[v.id]) return;
+        seen[v.id] = 1;
+        html += '<section class="short" data-id="' + v.id + '">' +
           '<iframe data-yt="1" data-src="' + embed(v.id) + '" title="TEB" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>' +
-          '<div class="sinfo"><div class="st">' + esc(v.title) + '</div><div class="sc">' + esc(v.channel) + '</div></div>' +
+          '<div class="sinfo"><div class="st" dir="auto">' + esc(v.title) + '</div>' +
+          '<div class="sc">' + esc([v.channel, v.views].filter(Boolean).join(' · ')) + '</div></div>' +
           '</section>';
-      }).join('');
+      });
+      if (!html) return false;
+      var spin = box.querySelector('.spin');
+      if (spin) box.innerHTML = '';
+      box.insertAdjacentHTML('beforeend', html);
+      return true;
+    }
 
-      var active = null;
-      if ('IntersectionObserver' in window) {
-        var io = new IntersectionObserver(function (entries) {
-          entries.forEach(function (en) {
-            var f = en.target.querySelector('iframe');
-            if (!f) return;
-            if (en.isIntersecting && en.intersectionRatio >= 0.55) { active = f; activate(f); }
-            else if (en.intersectionRatio < 0.1) {
-              yt(f, 'pauseVideo'); yt(f, 'mute');
-              if (active === f) active = null;
-            }
-          });
-        }, { root: box, threshold: [0, 0.1, 0.55] });
-        Array.prototype.forEach.call(box.querySelectorAll('.short'), function (s) { io.observe(s); });
-      } else {
-        var first = box.querySelector('iframe');
-        if (first) activate(first);
-      }
+    function more() {
+      if (loading || !next) return;
+      loading = true;
+      loadFeed('/api/shorts?cursor=' + encodeURIComponent(next), null).then(function (d) {
+        next = d.next || '';
+        add(d.items);
+        loading = false;
+        observe();
+        if (next) watchMore(box, more);
+      }).catch(function () { loading = false; });
+    }
+
+    var firstPath = q ? '/api/search?q=' + encodeURIComponent(q) : '/api/shorts';
+    loadFeed(firstPath, null).then(function (d) {
+      var items = d.items.filter(function (v) { return q || v.duration < 0 || v.duration <= 200; });
+      if (!items.length) { box.innerHTML = '<div class="empty">لا نتائج</div>'; return; }
+      next = d.next || '';
+      add(items);
+      observe();
+      if (next) watchMore(box, more);
     }).catch(function () { fail(box, function () { renderShorts(q); }); });
   }
 
@@ -507,6 +582,7 @@
 
   function route() {
     stopAll();
+    unwatchMore();
     var h = location.hash.replace(/^#/, '') || '/';
     var qi = h.indexOf('?');
     var path = qi >= 0 ? h.slice(0, qi) : h;
