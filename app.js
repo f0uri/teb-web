@@ -86,6 +86,7 @@
     });
   }
   var miniState = null;
+  var watchId = '';
 
   function closeMini() {
     if (!miniState) return;
@@ -98,8 +99,7 @@
     if (document.body.dataset.view !== 'watch') return;
     var f = document.querySelector('.player iframe');
     if (!f) return;
-    var m = /\/w\/([A-Za-z0-9_-]{6,})/.exec(location.hash);
-    var id = m ? m[1] : '';
+    var id = watchId;
     if (!id) return;
     var t = (document.querySelector('.wt') || {}).textContent || '';
     if (miniState && miniState.id === id) return;
@@ -622,6 +622,7 @@
   }
 
   function renderWatch(id) {
+    watchId = id;
     setView('watch');
     chips.style.display = 'none';
 
