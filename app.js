@@ -175,7 +175,7 @@
       title: it.title || '',
       channel: it.channel || '',
       views: (function (v) {
-        v = String(v || '').replace(/[\s\u00a0]*\u0645\u0634\u0627\u0647\u062f(\u0627\u062a|\u0629)\s*$/u, '').trim();
+        v = String(v || '').replace(/\u0645\u0634\u0627\u0647\u062f(\u0627\u062a|\u0629)/g, ' ').replace(/\s+/g, ' ').trim();
         return v ? v + ' \u0645\u0634\u0627\u0647\u062f\u0629' : '';
       })(it.views),
       published: it.published || '',
