@@ -85,6 +85,7 @@
   function players() {
     return Array.prototype.slice.call(document.querySelectorAll('iframe[data-yt]'));
   }
+  var activeFrame = null;
   function pauseOthers(keep) {
     players().forEach(function (f) {
       if (f === keep) return;
@@ -93,11 +94,39 @@
     });
   }
   function stopAll() {
+    activeFrame = null;
     players().forEach(function (f) {
       yt(f, 'pauseVideo');
       yt(f, 'mute');
     });
   }
+  function activate(f) {
+    if (!f) return;
+    if (!f.src && f.dataset.src) f.src = f.dataset.src;
+    activeFrame = f;
+    pauseOthers(f);
+    yt(f, 'unMute');
+    yt(f, 'playVideo');
+    [400, 1200, 2600].forEach(function (ms) {
+      setTimeout(function () {
+        if (activeFrame !== f) return;
+        yt(f, 'unMute');
+        yt(f, 'playVideo');
+      }, ms);
+    });
+  }
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (typeof d === 'string') {
+      try { d = JSON.parse(d); } catch (err) { return; }
+    }
+    if (!d || (d.event !== 'onReady' && d.event !== 'initialDelivery')) return;
+    players().forEach(function (f) {
+      if (f.contentWindow !== e.source) return;
+      if (f === activeFrame) { yt(f, 'unMute'); yt(f, 'playVideo'); }
+      else { yt(f, 'pauseVideo'); yt(f, 'mute'); }
+    });
+  });
 
   /* ---------------- data ---------------- */
 
@@ -362,8 +391,9 @@
     var rel = document.getElementById('wrel');
     var wf = document.querySelector('.player iframe');
     if (wf) {
+      activeFrame = wf;
       pauseOthers(wf);
-      wf.addEventListener('load', function () { pauseOthers(wf); });
+      wf.addEventListener('load', function () { activeFrame = wf; pauseOthers(wf); });
     }
 
     function paint(title, author, avatar) {
@@ -445,21 +475,12 @@
       }).join('');
 
       var active = null;
-      function activate(f) {
-        if (!f) return;
-        if (!f.src && f.dataset.src) f.src = f.dataset.src;
-        pauseOthers(f);
-        active = f;
-        yt(f, 'unMute');
-        yt(f, 'playVideo');
-        setTimeout(function () { if (active === f) { yt(f, 'unMute'); yt(f, 'playVideo'); } }, 700);
-      }
       if ('IntersectionObserver' in window) {
         var io = new IntersectionObserver(function (entries) {
           entries.forEach(function (en) {
             var f = en.target.querySelector('iframe');
             if (!f) return;
-            if (en.isIntersecting && en.intersectionRatio >= 0.55) activate(f);
+            if (en.isIntersecting && en.intersectionRatio >= 0.55) { active = f; activate(f); }
             else if (en.intersectionRatio < 0.1) {
               yt(f, 'pauseVideo'); yt(f, 'mute');
               if (active === f) active = null;
