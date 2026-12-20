@@ -161,17 +161,16 @@
       .filter(Boolean).join(' · ');
     return '<a class="card" href="#/w/' + v.id + '">' +
       '<div class="thumb"><img loading="lazy" decoding="async" width="320" height="180" src="' + thumb(v.id) + '" alt="">' + d + '</div>' +
-      '<div class="ct">' + esc(v.title) + '</div>' +
+      '<div class="ct" dir="auto">' + esc(v.title) + '</div>' +
       '<div class="cm">' + esc(meta) + '</div>' +
       '</a>';
   }
 
   function row(v) {
-    var meta = [v.channel, v.views >= 0 ? num(v.views) : '', v.uploaded > 0 ? ago(v.uploaded) : '']
-      .filter(Boolean).join(' · ');
+    var meta = [v.channel, v.views >= 0 ? num(v.views) : ''].filter(Boolean).join(' · ');
     return '<a class="row" href="#/w/' + v.id + '">' +
       '<div class="thumb"><img loading="lazy" decoding="async" width="320" height="180" src="' + thumb(v.id) + '" alt=""></div>' +
-      '<div class="rt"><div class="ct">' + esc(v.title) + '</div><div class="cm">' + esc(meta) + '</div></div>' +
+      '<div class="rt"><div class="ct" dir="auto">' + esc(v.title) + '</div><div class="cm">' + esc(meta) + '</div></div>' +
       '</a>';
   }
 
@@ -340,7 +339,7 @@
 
     function paint(title, author, avatar) {
       body.innerHTML =
-        '<div class="wt">' + esc(title) + '</div>' +
+        '<div class="wt" dir="auto">' + esc(title) + '</div>' +
         '<div class="wrow">' +
           '<div class="av">' + (avatar ? '<img loading="lazy" src="' + esc(avatar) + '" alt="">' : '') + '</div>' +
           '<div style="min-width:0"><div class="wn">' + esc(author || '') + '</div>' +
@@ -364,6 +363,14 @@
       if (!q) return;
       return api('/search?q=' + encodeURIComponent(q) + '&filter=videos').then(function (d) {
         var list = norm(d.items).filter(function (v) { return v.id !== id; }).slice(0, 12);
+        var av = null;
+        (d.items || []).forEach(function (it) {
+          if (!av && it && it.uploaderAvatar && it.uploaderName === m.author_name) av = it.uploaderAvatar;
+        });
+        if (av) {
+          var box = document.querySelector('.wrow .av');
+          if (box) box.innerHTML = '<img loading="lazy" src="' + esc(av) + '" alt="">';
+        }
         if (list.length) {
           rel.innerHTML = '<div class="sec">التالي</div><div style="padding:0 var(--pad)">' + list.map(row).join('') + '</div>';
         }
@@ -381,7 +388,7 @@
     view.innerHTML = '<div class="shorts" id="shorts"><div class="spin"></div></div>';
     var box = document.getElementById('shorts');
 
-    var queries = q ? [q] : ['#shorts', 'شورتس', 'shorts'];
+    var queries = q ? [q] : ['#shorts', 'شورتس', 'tiktok', 'reels', 'satisfying'];
     Promise.all(queries.map(function (t) {
       return api('/search?q=' + encodeURIComponent(t) + '&filter=videos').then(norm).catch(function () { return []; });
     })).then(function (lists) {
@@ -390,7 +397,7 @@
       lists.forEach(function (l) {
         l.forEach(function (v) {
           if (seen[v.id]) return;
-          if (!(v.duration > 0 && v.duration <= 240)) return;
+          if (!(v.duration > 0 && v.duration <= 180)) return;
           seen[v.id] = 1;
           all.push(v);
         });
