@@ -1,0 +1,320 @@
+/* TEB API — Cloudflare Worker (not deployed yet: waiting for a Workers token)
+ *
+ * STATUS, tested locally against live InnerTube on 20 Dec 2026:
+ *   /api/home    OK  — 80 items from 4 topics merged, returns a continuation token
+ *   /api/search  OK  — 20 items, and page 2 via ?cursor= returns the next 20
+ *   /api/video   PARTIAL — title, channel, views, published work; related list is
+ *                collected (10) but titles come back empty, needs one more pass
+ *   /api/shorts  BROKEN — the reel_watch_sequence response nests the items in a
+ *                shape this parser does not read yet; returns 0 items
+ * Deploy with `wrangler deploy` (or the Workers API) once a token exists, then
+ * point the app at it by replacing the Piped calls in app.js.
+ */
+
+const KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
+const ORIGIN = 'https://www.youtube.com';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET,OPTIONS',
+  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Max-Age': '86400'
+};
+
+function ctx(hl, gl) {
+  return {
+    client: {
+      clientName: 'WEB',
+      clientVersion: '2.20241201.00.00',
+      hl: hl || 'ar',
+      gl: gl || 'MA',
+      originalUrl: 'https://www.youtube.com/',
+      platform: 'DESKTOP'
+    }
+  };
+}
+
+async function innertube(path, body) {
+  const r = await fetch(ORIGIN + '/youtubei/v1/' + path + '?key=' + KEY + '&prettyPrint=false', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': UA,
+      'Accept-Language': 'ar,en;q=0.8',
+      'Origin': ORIGIN,
+      'Referer': ORIGIN + '/'
+    },
+    body: JSON.stringify(body)
+  });
+  if (!r.ok) throw new Error('innertube ' + r.status);
+  return r.json();
+}
+
+/* ---------- parsing ---------- */
+
+function txt(node) {
+  if (!node) return '';
+  if (typeof node.simpleText === 'string') return node.simpleText;
+  if (Array.isArray(node.runs)) return node.runs.map(function (r) { return r.text || ''; }).join('');
+  return '';
+}
+
+function seconds(s) {
+  if (!s) return -1;
+  const p = String(s).split(':').map(Number);
+  if (p.some(isNaN)) return -1;
+  if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];
+  if (p.length === 2) return p[0] * 60 + p[1];
+  return -1;
+}
+
+function walk(node, out) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const v of node) walk(v, out);
+    return out;
+  }
+  if (node.videoRenderer) out.push({ kind: 'v', d: node.videoRenderer });
+  if (node.compactVideoRenderer) out.push({ kind: 'v', d: node.compactVideoRenderer });
+  if (node.reelItemWatchResponse) out.push({ kind: 'ri', d: node.reelItemWatchResponse });
+  if (node.reelItemRenderer) out.push({ kind: 'r', d: node.reelItemRenderer });
+  if (node.shortsLockupViewModel) out.push({ kind: 's', d: node.shortsLockupViewModel });
+  for (const k in node) {
+    if (k === 'videoRenderer' || k === 'reelItemRenderer' || k === 'shortsLockupViewModel') continue;
+    walk(node[k], out);
+  }
+  return out;
+}
+
+function fromVideoRenderer(d) {
+  if (!d || !d.videoId) return null;
+  const badge = (d.badges || []).map(function (b) { return b.metadataBadgeRenderer && b.metadataBadgeRenderer.label; }).join(' ');
+  const overlay = (d.thumbnailOverlays || []).map(function (o) {
+    return o.thumbnailOverlayTimeStatusRenderer ? o.thumbnailOverlayTimeStatusRenderer.style : '';
+  }).join(' ');
+  const thumbs = (d.thumbnail && d.thumbnail.thumbnails) || [];
+  const thumb = thumbs.length ? thumbs[Math.min(2, thumbs.length - 1)].url : '';
+  return {
+    id: d.videoId,
+    title: txt(d.title),
+    channel: txt(d.ownerText) || txt(d.longBylineText),
+    channelId: (d.ownerText && d.ownerText.runs && d.ownerText.runs[0] && d.ownerText.runs[0].navigationEndpoint &&
+      d.ownerText.runs[0].navigationEndpoint.browseEndpoint &&
+      d.ownerText.runs[0].navigationEndpoint.browseEndpoint.browseId) || '',
+    views: (txt(d.viewCountText) + ' ' + txt(d.shortViewCountText)).trim(),
+    published: txt(d.publishedTimeText),
+    duration: seconds(txt(d.lengthText)),
+    live: badge.indexOf('LIVE') >= 0 || overlay.indexOf('LIVE') >= 0,
+    thumb: thumb,
+    short: overlay.indexOf('SHORTS') >= 0
+  };
+}
+
+function fromReel(d) {
+  if (!d || !d.videoId) return null;
+  const thumbs = (d.thumbnail && d.thumbnail.thumbnails) || [];
+  const thumb = thumbs.length ? thumbs[thumbs.length - 1].url : '';
+  return {
+    id: d.videoId,
+    title: txt(d.headline) || txt(d.title),
+    channel: '',
+    channelId: '',
+    views: txt(d.viewCountText),
+    published: '',
+    duration: -1,
+    live: false,
+    thumb: thumb,
+    short: true
+  };
+}
+
+function fromReelItem(d) {
+  const ep = d.reelWatchEndpoint || (d.playerResponse && null);
+  const header = d.reelPlayerHeaderRenderer || {};
+  const id = (ep && ep.videoId) || (d.playerResponse && d.playerResponse.videoDetails && d.playerResponse.videoDetails.videoId) || '';
+  if (!id) return null;
+  const thumbs = (ep && ep.thumbnail && ep.thumbnail.thumbnails) || [];
+  return {
+    id: id,
+    title: txt(header.reelTitleText) || (d.playerResponse && d.playerResponse.videoDetails && d.playerResponse.videoDetails.title) || '',
+    channel: txt(header.channelTitleText) || '',
+    channelId: '',
+    views: txt(header.viewCountText),
+    published: '',
+    duration: -1,
+    live: false,
+    thumb: thumbs.length ? thumbs[thumbs.length - 1].url : '',
+    short: true
+  };
+}
+
+function fromShortsLockup(d) {
+  const id = (d.entityId || '').replace('shorts-shelf-item-', '') || (d.onTap && d.onTap.innertubeCommand &&
+    d.onTap.innertubeCommand.reelWatchEndpoint && d.onTap.innertubeCommand.reelWatchEndpoint.videoId) || '';
+  if (!id) return null;
+  const thumbs = (d.thumbnail && d.thumbnail.sources) || (d.thumbnail && d.thumbnail.thumbnails) || [];
+  const thumb = thumbs.length ? thumbs[0].url : '';
+  return {
+    id: id,
+    title: txt(d.overlayMetadata && d.overlayMetadata.primaryText) || '',
+    channel: txt(d.overlayMetadata && d.overlayMetadata.secondaryText) || '',
+    channelId: '',
+    views: '',
+    published: '',
+    duration: -1,
+    live: false,
+    thumb: thumb,
+    short: true
+  };
+}
+
+function collect(json) {
+  const seen = Object.create(null);
+  const items = [];
+  walk(json, []).forEach(function (n) {
+    let v = null;
+    if (n.kind === 'v') v = fromVideoRenderer(n.d);
+    else if (n.kind === 'ri') v = fromReelItem(n.d);
+    else if (n.kind === 'r') v = fromReel(n.d);
+    else if (n.kind === 's') v = fromShortsLockup(n.d);
+    if (!v || seen[v.id]) return;
+    seen[v.id] = 1;
+    items.push(v);
+  });
+  return items;
+}
+
+function findToken(json) {
+  let token = '';
+  (function dig(n) {
+    if (token || !n || typeof n !== 'object') return;
+    if (n.continuationCommand && n.continuationCommand.token) { token = n.continuationCommand.token; return; }
+    for (const k in n) dig(n[k]);
+  })(json);
+  return token;
+}
+
+/* ---------- feed building ---------- */
+
+const TOPICS = [
+  'أغاني عربية', 'ألعاب', 'تقنية', 'رياضة', 'قرآن كريم',
+  'وصفات طبخ', 'كوميديا', 'أفلام', 'وثائقيات', 'تعلم البرمجة'
+];
+
+function searchBody(q, continuation, hl, gl) {
+  const b = { context: ctx(hl, gl) };
+  if (continuation) b.continuation = continuation;
+  else { b.query = q; b.params = 'EgIQAQ%3D%3D'; } // filter: videos only
+  return b;
+}
+
+async function home(cursor, env, hl, gl) {
+  if (cursor) {
+    const j = await innertube('search', searchBody(null, cursor, hl, gl));
+    return { items: collect(j), next: findToken(j) };
+  }
+  // first page: a few topics in parallel, interleaved, so the feed has body
+  const picks = TOPICS.slice(0, 4);
+  const pages = await Promise.all(picks.map(function (q) {
+    return innertube('search', searchBody(q, null, hl, gl)).then(function (j) {
+      return { items: collect(j), token: findToken(j) };
+    }).catch(function () { return { items: [], token: '' }; });
+  }));
+  const out = [];
+  const seen = Object.create(null);
+  const max = Math.max.apply(null, pages.map(function (p) { return p.items.length; }).concat([0]));
+  for (let i = 0; i < max; i++) {
+    pages.forEach(function (p) {
+      const v = p.items[i];
+      if (v && !seen[v.id]) { seen[v.id] = 1; out.push(v); }
+    });
+  }
+  return { items: out, next: pages[0] ? pages[0].token : '', tokens: pages.map(function (p) { return p.token; }) };
+}
+
+async function search(q, cursor, hl, gl) {
+  const j = await innertube('search', searchBody(q, cursor, hl, gl));
+  return { items: collect(j), next: findToken(j) };
+}
+
+async function shorts(cursor, hl, gl) {
+  const j = await innertube('reel/reel_watch_sequence', Object.assign({ context: ctx(hl, gl) }, cursor ? { continuation: cursor } : { videoId: 'QZ4fC4y8Nl0' }));
+  const items = collect(j).filter(function (v) { return v.short; });
+  return { items: items, next: findToken(j) };
+}
+
+async function video(id, hl, gl) {
+  const j = await innertube('next', { context: ctx(hl, gl), videoId: id });
+  let title = '', views = '', published = '', channel = '', channelId = '', avatar = '', likes = '';
+  const results = j.contents && j.contents.twoColumnWatchNextResults && j.contents.twoColumnWatchNextResults.results;
+  const primary = results && results.results && results.results.contents || [];
+  primary.forEach(function (c) {
+    if (c.videoPrimaryInfoRenderer) {
+      title = txt(c.videoPrimaryInfoRenderer.title);
+      const vc = c.videoPrimaryInfoRenderer.viewCount && c.videoPrimaryInfoRenderer.viewCount.videoViewCountRenderer;
+      if (vc) { views = txt(vc.viewCount); published = txt(vc.publishDate) || txt(c.videoPrimaryInfoRenderer.dateText); }
+    }
+    if (c.videoSecondaryInfoRenderer) {
+      const owner = c.videoSecondaryInfoRenderer.owner;
+      if (owner && owner.videoOwnerRenderer) {
+        channel = txt(owner.videoOwnerRenderer.title);
+        const th = owner.videoOwnerRenderer.thumbnail && owner.videoOwnerRenderer.thumbnail.thumbnails;
+        avatar = th && th.length ? th[0].url : '';
+        const nav = owner.videoOwnerRenderer.navigationEndpoint;
+        channelId = (nav && nav.browseEndpoint && nav.browseEndpoint.browseId) || '';
+      }
+      const likeBtn = (c.videoSecondaryInfoRenderer.actions || [])
+        .map(function (a) { return a.likeButtonRenderer; })
+        .filter(Boolean)[0];
+      if (likeBtn) likes = txt(likeBtn.likeCountText);
+    }
+  });
+  const related = collect(j).filter(function (v) { return v.id !== id; });
+  return { id: id, title: title, views: views, published: published, channel: channel, channelId: channelId, avatar: avatar, likes: likes, related: related.slice(0, 20) };
+}
+
+/* ---------- http ---------- */
+
+function json(data, maxAge) {
+  return new Response(JSON.stringify(data), {
+    headers: Object.assign({
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'public, max-age=' + (maxAge || 300) + ', s-maxage=' + (maxAge || 300)
+    }, CORS)
+  });
+}
+
+export default {
+  async fetch(req, env, ctx2) {
+    const url = new URL(req.url);
+    if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
+
+    const hl = url.searchParams.get('hl') || 'ar';
+    const gl = url.searchParams.get('gl') || 'MA';
+    const cursor = url.searchParams.get('cursor') || '';
+    const path = url.pathname.replace(/\/+$/, '');
+
+    try {
+      if (path === '/api/home') return json(await home(cursor, env, hl, gl), 300);
+      if (path === '/api/search') {
+        const q = url.searchParams.get('q') || '';
+        if (!q) return json({ items: [], next: '' });
+        return json(await search(q, cursor, hl, gl), 600);
+      }
+      if (path === '/api/shorts') return json(await shorts(cursor, hl, gl), 300);
+      if (path === '/api/video') {
+        const id = url.searchParams.get('id') || '';
+        if (!/^[A-Za-z0-9_-]{6,}$/.test(id)) return json({ error: 'bad id' }, 0);
+        return json(await video(id, hl, gl), 1800);
+      }
+      if (path === '/api/health') return json({ ok: true, at: new Date().toISOString() }, 0);
+      return json({ error: 'not found' }, 0);
+    } catch (e) {
+      return new Response(JSON.stringify({ error: String(e && e.message || e) }), {
+        status: 502,
+        headers: Object.assign({ 'Content-Type': 'application/json' }, CORS)
+      });
+    }
+  }
+};
