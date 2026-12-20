@@ -174,7 +174,10 @@
       id: it.id,
       title: it.title || '',
       channel: it.channel || '',
-      views: (it.views || '').split(' مشاهدة')[0].trim() ? ((it.views || '').split(' مشاهدة')[0].trim() + ' مشاهدة') : '',
+      views: (function (v) {
+        v = String(v || '').replace(/[\s\u00a0]*\u0645\u0634\u0627\u0647\u062f(\u0627\u062a|\u0629)\s*$/u, '').trim();
+        return v ? v + ' \u0645\u0634\u0627\u0647\u062f\u0629' : '';
+      })(it.views),
       published: it.published || '',
       duration: typeof it.duration === 'number' ? it.duration : -1,
       thumb: it.thumb || thumb(it.id),
