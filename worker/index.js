@@ -154,7 +154,7 @@ function fromLockup(d) {
     id: d.contentId,
     title: title,
     channel: clean(parts[0]),
-    channelId: '',
+    channelId: findChannelId(d),
     views: clean(parts[1]),
     published: clean(parts[2]),
     duration: duration,
@@ -248,10 +248,10 @@ const TOPICS = [
   'وصفات طبخ', 'كوميديا', 'أفلام', 'وثائقيات', 'تعلم البرمجة'
 ];
 
-function searchBody(q, continuation, hl, gl) {
+function searchBody(q, continuation, hl, gl, params) {
   const b = { context: ctx(hl, gl) };
   if (continuation) b.continuation = continuation;
-  else { b.query = q; b.params = 'EgIQAQ%3D%3D'; } // filter: videos only
+  else { b.query = q; b.params = params || 'EgIQAQ%3D%3D'; } // default: videos only
   return b;
 }
 
@@ -282,8 +282,8 @@ async function home(cursor, env, hl, gl, seed) {
   return { items: out, next: pages[0] ? pages[0].token : '', tokens: pages.map(function (p) { return p.token; }) };
 }
 
-async function search(q, cursor, hl, gl) {
-  const j = await innertube('search', searchBody(q, cursor, hl, gl));
+async function search(q, cursor, hl, gl, params) {
+  const j = await innertube('search', searchBody(q, cursor, hl, gl, params));
   return { items: collect(j), next: findToken(j) };
 }
 
@@ -338,6 +338,203 @@ async function video(id, hl, gl) {
   });
   const related = collect(j).filter(function (v) { return v.id !== id; });
   return { id: id, title: title, views: views, published: published, channel: channel, channelId: channelId, avatar: avatar, likes: likes, related: related.slice(0, 20) };
+}
+
+
+/* ---------- channel, comments, uploads, search filters ---------- */
+
+function findChannelId(node) {
+  let out = '';
+  (function dig(n) {
+    if (out || !n || typeof n !== 'object') return;
+    if (n.browseEndpoint && n.browseEndpoint.browseId && /^UC[\w-]{20,}$/.test(n.browseEndpoint.browseId)) {
+      out = n.browseEndpoint.browseId;
+      return;
+    }
+    for (const k in n) dig(n[k]);
+  })(node);
+  return out;
+}
+
+function channelIdOf(item) {
+  return item && item.channelId ? item.channelId : '';
+}
+
+async function channel(id, name, cursor, hl, gl) {
+  let cid = id || '';
+  if (!cid && name) {
+    const sr = await innertube('search', { context: ctx(hl, gl), query: name });
+    let found = '';
+    (function dig(n) {
+      if (found || !n || typeof n !== 'object') return;
+      if (n.channelRenderer && n.channelRenderer.channelId) { found = n.channelRenderer.channelId; return; }
+      for (const k in n) dig(n[k]);
+    })(sr);
+    cid = found;
+  }
+  if (!cid) return { error: 'channel not found' };
+
+  const j = await innertube('browse', cursor
+    ? { context: ctx(hl, gl), continuation: cursor }
+    : { context: ctx(hl, gl), browseId: cid, params: 'EgZ2aWRlb3PyBgQKAjoA' });
+
+  let header = { id: cid, title: '', handle: '', subs: '', avatar: '', banner: '', description: '' };
+  if (!cursor) {
+    const meta = j.metadata && j.metadata.channelMetadataRenderer;
+    if (meta) {
+      header.title = meta.title || '';
+      header.description = (meta.description || '').slice(0, 300);
+      const th = meta.avatar && meta.avatar.thumbnails;
+      header.avatar = th && th.length ? th[th.length - 1].url : '';
+      const bn = meta.banner && meta.banner.thumbnails;
+      header.banner = bn && bn.length ? bn[bn.length - 1].url : '';
+    }
+    (function dig(n) {
+      if (!n || typeof n !== 'object') return;
+      if (n.pageHeaderViewModel && !header.subs) {
+        const rows = (((n.pageHeaderViewModel.metadata || {}).contentMetadataViewModel || {}).metadataRows) || [];
+        rows.forEach(function (r) {
+          ((r.metadataParts) || []).forEach(function (pt) {
+            const t = pt.text && pt.text.content;
+            if (t && /\u0645\u0634\u062a\u0631\u0643|subscriber/i.test(t)) header.subs = t;
+            if (t && t.charAt(0) === '@') header.handle = t;
+          });
+        });
+      }
+      for (const k in n) dig(n[k]);
+    })(j);
+  }
+
+  const items = collect(j).filter(function (v) { return v.id !== cid; });
+  items.forEach(function (v) { if (!v.channelId) v.channelId = cid; });
+  return { channel: header, items: items, next: findToken(j) };
+}
+
+function findCommentsToken(json) {
+  let best = '', fallback = '';
+  (function dig(n, path) {
+    if (!n || typeof n !== 'object') return;
+    if (n.continuationCommand && n.continuationCommand.token) {
+      if (/comment/i.test(path) && !best) best = n.continuationCommand.token;
+      if (/engagementPanel/i.test(path) && !fallback) fallback = n.continuationCommand.token;
+    }
+    for (const k in n) dig(n[k], path + '.' + k);
+  })(json, '');
+  return best || fallback;
+}
+
+function pickText(node, key) {
+  let out = '';
+  (function dig(n) {
+    if (out || !n || typeof n !== 'object') return;
+    if (n[key]) {
+      const t = n[key];
+      if (typeof t.simpleText === 'string') { out = t.simpleText; return; }
+      if (Array.isArray(t.runs)) { out = t.runs.map(function (r) { return r.text || ''; }).join(''); return; }
+      if (typeof t.content === 'string') { out = t.content; return; }
+    }
+    for (const k in n) dig(n[k]);
+  })(node);
+  return out;
+}
+
+function parseComments(json) {
+  const out = [];
+  const seen = Object.create(null);
+  (function dig(n) {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { n.forEach(dig); return; }
+    if (n.commentEntityPayload) {
+      const e = n.commentEntityPayload;
+      const author = (e.author && e.author.displayName) || '';
+      const text = (e.properties && e.properties.content && e.properties.content.content) || '';
+      const when = (e.properties && e.properties.publishedTime && e.properties.publishedTime.content) || '';
+      const likes = (e.toolbar && (e.toolbar.likeCountNotliked || e.toolbar.likeCountLiked)) || '';
+      const avatar = (e.author && e.author.avatarThumbnailUrl) || '';
+      const key = author + '|' + text.slice(0, 40);
+      if (text && !seen[key]) {
+        seen[key] = 1;
+        out.push({ author: author, text: String(text).slice(0, 1200), likes: String(likes || ''), when: String(when || ''), avatar: avatar });
+      }
+    } else if (n.commentThreadRenderer) {
+      const c = n.commentThreadRenderer;
+      const author = pickText(c, 'authorText');
+      const text = pickText(c, 'contentText');
+      const likes = pickText(c, 'voteCount') || pickText(c, 'likeCountNotliked');
+      const when = pickText(c, 'publishedTimeText');
+      const key = author + '|' + text.slice(0, 40);
+      if (text && !seen[key]) {
+        seen[key] = 1;
+        out.push({ author: author || '', text: text.slice(0, 1200), likes: likes || '', when: when || '', avatar: '' });
+      }
+    }
+    for (const k in n) dig(n[k]);
+  })(json);
+  return out;
+}
+
+async function comments(id, cursor, hl, gl) {
+  let token = cursor || '';
+  if (!token) {
+    const nx = await innertube('next', { context: ctx(hl, gl), videoId: id });
+    token = findCommentsToken(nx);
+    if (!token) return { items: [], next: '', count: '' };
+  }
+  const j = await innertube('next', { context: ctx(hl, gl), continuation: token });
+  const items = parseComments(j);
+  const next = findToken(j);
+  return { items: items, next: next, count: '' };
+}
+
+async function uploads(cid) {
+  const r = await fetch('https://www.youtube.com/feeds/videos.xml?channel_id=' + encodeURIComponent(cid), {
+    headers: { 'User-Agent': UA }
+  });
+  if (!r.ok) return { items: [] };
+  const xml = await r.text();
+  const entries = xml.split('<entry>').slice(1);
+  const items = entries.map(function (e) {
+    const id = (/<yt:videoId>([^<]+)<\/yt:videoId>/.exec(e) || [])[1] || '';
+    const title = (/<title>([\s\S]*?)<\/title>/.exec(e) || [])[1] || '';
+    const published = (/<published>([^<]+)<\/published>/.exec(e) || [])[1] || '';
+    const channel = (/<name>([\s\S]*?)<\/name>/.exec(e) || [])[1] || '';
+    return {
+      id: id,
+      title: title.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"),
+      channel: channel.replace(/&amp;/g, '&'),
+      channelId: cid,
+      views: '',
+      published: published ? published.slice(0, 10) : '',
+      duration: -1,
+      live: false,
+      thumb: id ? 'https://i.ytimg.com/vi/' + id + '/mqdefault.jpg' : '',
+      short: false,
+      at: published ? Date.parse(published) : 0
+    };
+  }).filter(function (v) { return v.id; });
+  return { items: items };
+}
+
+function vint(n) {
+  const b = [];
+  let v = n;
+  while (v > 127) { b.push((v & 127) | 128); v = Math.floor(v / 128); }
+  b.push(v);
+  return b;
+}
+
+function searchParams(sort, date, dur) {
+  const inner = [];
+  if (date) inner.push(8, date);
+  inner.push(16, 1);
+  if (dur) inner.push(24, dur);
+  const out = [];
+  if (sort) out.push(8, sort);
+  out.push(18, inner.length);
+  const bytes = out.concat(inner);
+  let bin = '';
+  bytes.forEach(function (b) { bin += String.fromCharCode(b); });
+  return btoa(bin);
 }
 
 /* ---------- http ---------- */
@@ -401,7 +598,27 @@ export default {
       if (path === '/api/search') {
         const q = url.searchParams.get('q') || '';
         if (!q) return json({ items: [], next: '' });
-        return cached(req, ctx2, await search(q, cursor, hl, gl), 600, nocache);
+        const sort = parseInt(url.searchParams.get('sort') || '0', 10) || 0;
+        const date = parseInt(url.searchParams.get('date') || '0', 10) || 0;
+        const dur = parseInt(url.searchParams.get('dur') || '0', 10) || 0;
+        const params = (sort || date || dur) ? searchParams(sort, date, dur) : '';
+        return cached(req, ctx2, await search(q, cursor, hl, gl, params), 600, nocache);
+      }
+      if (path === '/api/channel') {
+        const cid = url.searchParams.get('id') || '';
+        const cname = url.searchParams.get('name') || '';
+        if (!cid && !cname) return json({ error: 'no channel' }, 0);
+        return cached(req, ctx2, await channel(cid, cname, cursor, hl, gl), 900, nocache);
+      }
+      if (path === '/api/comments') {
+        const vid = url.searchParams.get('id') || '';
+        if (!/^[A-Za-z0-9_-]{6,}$/.test(vid)) return json({ items: [], next: '' }, 0);
+        return cached(req, ctx2, await comments(vid, cursor, hl, gl), 600, nocache);
+      }
+      if (path === '/api/uploads') {
+        const uc = url.searchParams.get('channel') || '';
+        if (!/^UC[\w-]{20,}$/.test(uc)) return json({ items: [] }, 0);
+        return cached(req, ctx2, await uploads(uc), 600, nocache);
       }
       if (path === '/api/shorts') return cached(req, ctx2, await shorts(cursor, hl, gl), 300, nocache);
       if (path === '/api/related') {

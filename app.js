@@ -216,12 +216,15 @@
     var d = v.live
       ? '<span class="dur live">مباشر</span>'
       : (v.duration > 0 ? '<span class="dur">' + esc(dur(v.duration)) + '</span>' : '');
-    var meta = [v.channel, v.views].filter(Boolean).join(' · ');
-    return '<a class="card" href="#/w/' + v.id + '">' +
-      '<div class="thumb"><img loading="lazy" decoding="async" width="320" height="180" src="' + esc(v.thumb) + '" alt="">' + d + '</div>' +
-      '<div class="ct" dir="auto">' + esc(v.title) + '</div>' +
-      '<div class="cm">' + esc(meta) + '</div>' +
-      '</a>';
+    var ch = v.channelId
+      ? '<a class="cm ch" href="#/c/' + esc(v.channelId) + '">' + esc(v.channel || '') + '</a>'
+      : (v.channel ? '<a class="cm ch" href="#/c?n=' + encodeURIComponent(v.channel) + '">' + esc(v.channel) + '</a>' : '');
+    var vw = v.views ? '<span class="cm vw">' + esc(v.views) + '</span>' : '';
+    return '<div class="card">' +
+      '<a class="thumb" href="#/w/' + v.id + '"><img loading="lazy" decoding="async" width="320" height="180" src="' + esc(v.thumb) + '" alt="">' + d + '</a>' +
+      '<a class="ct" href="#/w/' + v.id + '" dir="auto">' + esc(v.title) + '</a>' +
+      '<div class="cmeta">' + ch + vw + '</div>' +
+      '</div>';
   }
 
   function row(v) {
@@ -462,15 +465,77 @@
     setView('search');
     chips.style.display = 'none';
 
+    var F = { sort: 0, date: 0, dur: 0 };
+    try {
+      var st = JSON.parse(localStorage.getItem('teb:filters') || '{}');
+      F.sort = st.sort || 0; F.date = st.date || 0; F.dur = st.dur || 0;
+    } catch (e) {}
+
     view.innerHTML =
       '<div class="sbar glass">' +
         '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.6" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M15.6 15.6 L20.5 20.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>' +
         '<input id="q" type="search" inputmode="search" enterkeyhint="search" placeholder="بحث" autocomplete="off" value="' + esc(q || '') + '">' +
       '</div>' +
+      (q ? '<div class="filters" id="filters"></div>' : '') +
       '<div id="results"></div>';
 
     var results = document.getElementById('results');
     var input = document.getElementById('q');
+    var fbox = document.getElementById('filters');
+
+    function drawFilters() {
+      if (!fbox) return;
+      var rows = [
+        { k: 'date', opts: [[0, 'كل الوقت'], [2, 'اليوم'], [3, 'هذا الأسبوع'], [4, 'هذا الشهر'], [5, 'هذه السنة']] },
+        { k: 'dur', opts: [[0, 'أي مدة'], [1, 'قصير'], [3, 'متوسط'], [2, 'طويل']] },
+        { k: 'sort', opts: [[0, 'الأقرب'], [2, 'الأحدث'], [3, 'المشاهدات']] }
+      ];
+      fbox.innerHTML = rows.map(function (r) {
+        return '<div class="frow">' + r.opts.map(function (o) {
+          return '<button class="chip' + (F[r.k] === o[0] ? ' on' : '') + '" data-f="' + r.k + '" data-v="' + o[0] + '">' + o[1] + '</button>';
+        }).join('') + '</div>';
+      }).join('');
+    }
+
+    function runSearch() {
+      var fq = '';
+      if (F.sort) fq += '&sort=' + F.sort;
+      if (F.date) fq += '&date=' + F.date;
+      if (F.dur) fq += '&dur=' + F.dur;
+      results.innerHTML = '<div class="grid" id="grid">' + skels(6) + '</div>';
+      var grid = document.getElementById('grid');
+      var seen = Object.create(null);
+      var next = '';
+      var loading = false;
+
+      function append(items) {
+        var html = '';
+        items.forEach(function (v) {
+          if (!v || seen[v.id]) return;
+          seen[v.id] = 1;
+          html += card(v);
+        });
+        if (html) grid.insertAdjacentHTML('beforeend', html);
+        return !!html;
+      }
+      function more() {
+        if (loading || !next) return;
+        loading = true;
+        loadFeed('/api/search?q=' + encodeURIComponent(q) + fq + '&cursor=' + encodeURIComponent(next), null).then(function (d) {
+          next = d.next || '';
+          append(d.items);
+          loading = false;
+          if (next) watchMore(grid, more); else unwatchMore();
+        }).catch(function () { loading = false; });
+      }
+
+      loadFeed('/api/search?q=' + encodeURIComponent(q) + fq, '/search?q=' + encodeURIComponent(q) + '&filter=videos').then(function (d) {
+        grid.innerHTML = '';
+        if (!append(d.items)) { grid.innerHTML = '<div class="empty">لا نتائج</div>'; return; }
+        next = d.next || '';
+        if (next) watchMore(grid, more);
+      }).catch(function () { fail(results, runSearch); });
+    }
 
     if (!q) {
       var r = recent();
@@ -485,40 +550,18 @@
       });
       setTimeout(function () { input.focus(); }, 120);
     } else {
-      results.innerHTML = '<div class="grid" id="grid">' + skels(6) + '</div>';
-      var grid = document.getElementById('grid');
-      var seen = Object.create(null);
-      var next = '';
-      var loading = false;
-
-      function append(items) {
-        var html = '';
-        items.forEach(function (v) {
-          if (seen[v.id]) return;
-          seen[v.id] = 1;
-          html += card(v);
-        });
-        if (html) grid.insertAdjacentHTML('beforeend', html);
-        return !!html;
-      }
-      function more() {
-        if (loading || !next) return;
-        loading = true;
-        loadFeed('/api/search?q=' + encodeURIComponent(q) + '&cursor=' + encodeURIComponent(next), null).then(function (d) {
-          next = d.next || '';
-          append(d.items);
-          loading = false;
-          if (next) watchMore(grid, more); else unwatchMore();
-        }).catch(function () { loading = false; });
-      }
-
-      loadFeed('/api/search?q=' + encodeURIComponent(q), '/search?q=' + encodeURIComponent(q) + '&filter=videos').then(function (d) {
-        grid.innerHTML = '';
-        if (!append(d.items)) { grid.innerHTML = '<div class="empty">لا نتائج</div>'; return; }
-        next = d.next || '';
-        if (next) watchMore(grid, more);
-      }).catch(function () { fail(results, function () { renderSearch(q); }); });
+      drawFilters();
+      runSearch();
     }
+
+    if (fbox) fbox.addEventListener('click', function (e) {
+      var b = e.target.closest('.chip');
+      if (!b) return;
+      F[b.getAttribute('data-f')] = parseInt(b.getAttribute('data-v'), 10);
+      try { localStorage.setItem('teb:filters', JSON.stringify(F)); } catch (err) {}
+      drawFilters();
+      runSearch();
+    });
 
     function submit() {
       var v = input.value.trim();
@@ -553,10 +596,12 @@
       '<div class="player"><iframe data-yt="1" src="' + embed(id) + '" title="TEB" allow="autoplay; encrypted-media; picture-in-picture; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>' +
       '<a class="back" href="#/" aria-label="رجوع"><svg viewBox="0 0 24 24"><path d="M9 5 L16 12 L9 19" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>' +
       '<div class="wbody" id="wbody"><div class="sk l" style="width:70%;height:11px"></div><div class="sk l" style="width:40%"></div></div>' +
-      '<div id="wrel"></div>';
+      '<div id="wrel"></div>' +
+      '<div id="wcom"></div>';
 
     var body = document.getElementById('wbody');
     var rel = document.getElementById('wrel');
+    var com = document.getElementById('wcom');
     var wf = document.querySelector('.player iframe');
     if (wf) {
       activeFrame = wf;
@@ -564,12 +609,51 @@
       wf.addEventListener('load', function () { activeFrame = wf; pauseOthers(wf); });
     }
 
+    var comNext = '';
+    var comLoading = false;
+    function loadComments() {
+      if (comLoading) return;
+      comLoading = true;
+      worker('/api/comments?id=' + encodeURIComponent(id) + (comNext ? '&cursor=' + encodeURIComponent(comNext) : ''))
+        .then(function (j) {
+          var items = j.items || [];
+          comNext = j.next || '';
+          if (!items.length && !comNext) {
+            if (!com.querySelector('.citem')) com.innerHTML = '';
+            comLoading = false;
+            return;
+          }
+          var html = items.map(function (c) {
+            return '<div class="citem">' +
+              '<div class="cav">' + (c.avatar ? '<img loading="lazy" src="' + esc(c.avatar) + '" alt="">' : '') + '</div>' +
+              '<div class="cbody"><div class="cauthor" dir="auto">' + esc(c.author || '') + '</div>' +
+              '<div class="ctext" dir="auto">' + esc(c.text || '') + '</div>' +
+              '<div class="cmeta2">' + esc([c.likes, c.when].filter(Boolean).join(' · ')) + '</div></div>' +
+              '</div>';
+          }).join('');
+          if (!com.querySelector('.citem')) {
+            com.innerHTML = '<div class="sec">التعليقات</div><div id="clist" style="padding:0 var(--pad)"></div><div style="padding:6px var(--pad) 0"><button class="act" id="cmore">المزيد</button></div>';
+          }
+          document.getElementById('clist').insertAdjacentHTML('beforeend', html);
+          var more = document.getElementById('cmore');
+          if (more) {
+            more.style.display = comNext ? '' : 'none';
+            if (comNext && !more.dataset.bound) {
+              more.dataset.bound = '1';
+              more.addEventListener('click', loadComments);
+            }
+          }
+          comLoading = false;
+        }).catch(function () { comLoading = false; });
+    }
+
+    var channelId = '';
     function paint(title, channel, meta, avatar) {
       body.innerHTML =
         '<div class="wt" dir="auto">' + esc(title) + '</div>' +
         '<div class="wrow">' +
           '<div class="av">' + (avatar ? '<img loading="lazy" src="' + esc(avatar) + '" alt="">' : '') + '</div>' +
-          '<div style="min-width:0"><div class="wn" dir="auto">' + esc(channel || '') + '</div>' +
+          '<div style="min-width:0"><div class="wn" dir="auto">' + (channelId ? '<a href="#/c/' + esc(channelId) + '">' + esc(channel || '') + '</a>' : esc(channel || '')) + '</div>' +
           '<div class="wm2">' + esc(meta || '') + '</div></div>' +
         '</div>' +
         '<div class="acts">' +
@@ -582,6 +666,8 @@
         recordWatch({ id: id, title: title, channel: channel });
       }, 12000);
 
+      loadComments();
+
       var sh = document.getElementById('share');
       if (sh) sh.addEventListener('click', function () {
         var url = 'https://youtu.be/' + id;
@@ -592,6 +678,7 @@
 
     worker('/api/video?id=' + encodeURIComponent(id)).then(function (v) {
       var meta = [v.views, v.published, v.likes ? v.likes + ' إعجاب' : ''].filter(Boolean).join(' · ');
+      channelId = v.channelId || '';
       paint(v.title || id, v.channel, meta, v.avatar);
       var list = (v.related || []).map(mapWorker).slice(0, 20);
       if (list.length) {
@@ -709,6 +796,10 @@
     var params = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
 
     if (path === '/' || path === '') return renderHome();
+    if (path === '/n') return renderNotifs();
+    var mc = /^\/c\/(UC[\w-]{20,})$/.exec(path);
+    if (mc) return renderChannel(mc[1], '');
+    if (path === '/c') return renderChannel('', params.get('n') || '');
     if (path === '/shorts') return renderShorts(params.get('q'));
     if (path === '/s') return renderSearch(params.get('q'));
     var m = /^\/w\/([A-Za-z0-9_-]{6,})$/.exec(path);
@@ -719,6 +810,136 @@
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', function () { if (document.hidden) stopAll(); });
   window.addEventListener('pagehide', stopAll);
+
+  /* ---------------- subscriptions (local) ---------------- */
+
+  var SUBS = 'teb:subs';
+  var SEEN = 'teb:seen';
+
+  function getSubs() {
+    try { return JSON.parse(localStorage.getItem(SUBS) || '[]'); } catch (e) { return []; }
+  }
+  function isSub(id) {
+    return getSubs().some(function (x) { return x.id === id; });
+  }
+  function toggleSub(ch) {
+    if (!ch || !ch.id) return false;
+    var now = !isSub(ch.id);
+    var list = getSubs().filter(function (x) { return x.id !== ch.id; });
+    if (now) list.unshift({ id: ch.id, name: ch.title || '', avatar: ch.avatar || '', at: Date.now() });
+    try { localStorage.setItem(SUBS, JSON.stringify(list.slice(0, 60))); } catch (e) {}
+    return now;
+  }
+  function getSeen() {
+    try { return JSON.parse(localStorage.getItem(SEEN) || '{}'); } catch (e) { return {}; }
+  }
+  function markSeen(ids) {
+    var seen = getSeen();
+    var now = Date.now();
+    ids.forEach(function (id) { seen[id] = now; });
+    try { localStorage.setItem(SEEN, JSON.stringify(seen)); } catch (e) {}
+  }
+
+  function renderNotifs() {
+    setView('notifs');
+    chips.style.display = 'none';
+    var list = getSubs();
+    if (!list.length) {
+      view.innerHTML = '<div class="empty">لا اشتراكات</div>';
+      return;
+    }
+    view.innerHTML = '<div id="nlist"><div class="spin"></div></div>';
+    var box = document.getElementById('nlist');
+    var seen = getSeen();
+    Promise.all(list.slice(0, 8).map(function (c) {
+      return worker('/api/uploads?channel=' + encodeURIComponent(c.id))
+        .then(function (j) { return (j.items || []); })
+        .catch(function () { return []; });
+    })).then(function (lists) {
+      var all = [];
+      lists.forEach(function (l) { all = all.concat(l); });
+      all.sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+      var fresh = all.filter(function (v) { return !seen[v.channelId] || (v.at || 0) > seen[v.channelId]; });
+      var html = '';
+      if (fresh.length) {
+        html += '<div class="sec">جديد</div><div style="padding:0 var(--pad)">' + fresh.map(row).join('') + '</div>';
+      }
+      var rest = all.filter(function (v) { return fresh.indexOf(v) < 0; }).slice(0, 40);
+      if (rest.length) {
+        html += '<div class="sec">من القنوات التي تتابعها</div><div style="padding:0 var(--pad)">' + rest.map(row).join('') + '</div>';
+      }
+      box.innerHTML = html || '<div class="empty">لا شيء جديد</div>';
+      markSeen(list.map(function (c) { return c.id; }));
+    }).catch(function () { fail(box, renderNotifs); });
+  }
+
+  /* ---------------- channel page ---------------- */
+
+  function renderChannel(id, name) {
+    setView('channel');
+    chips.style.display = 'none';
+    view.innerHTML = '<div class="chhead"><div class="sk" style="width:56px;height:56px;border-radius:50%"></div>' +
+      '<div style="flex:1"><div class="sk l" style="width:60%;height:12px"></div><div class="sk l" style="width:40%"></div></div></div>' +
+      '<div class="grid" id="grid">' + skels(6) + '</div>';
+
+    var grid = document.getElementById('grid');
+    var head = document.querySelector('.chhead');
+    var next = '';
+    var seen = Object.create(null);
+    var loading = false;
+
+    function append(items) {
+      var html = '';
+      (items || []).forEach(function (v) {
+        if (!v || seen[v.id]) return;
+        seen[v.id] = 1;
+        html += card(v);
+      });
+      if (html) grid.insertAdjacentHTML('beforeend', html);
+      return !!html;
+    }
+
+    function more() {
+      if (loading || !next) return;
+      loading = true;
+      var q2 = '/api/channel?cursor=' + encodeURIComponent(next) + (id ? '&id=' + encodeURIComponent(id) : '&name=' + encodeURIComponent(name));
+      worker(q2).then(function (j) {
+        next = j.next || '';
+        append((j.items || []).map(mapWorker));
+        loading = false;
+        if (next) watchMore(grid, more); else unwatchMore();
+      }).catch(function () { loading = false; });
+    }
+
+    var q = '/api/channel?' + (id ? 'id=' + encodeURIComponent(id) : 'name=' + encodeURIComponent(name));
+    worker(q).then(function (j) {
+      var ch = j.channel || {};
+      var subbed = isSub(ch.id);
+      head.innerHTML =
+        (ch.banner ? '<div class="banner"><img src="' + esc(ch.banner) + '" alt=""></div>' : '') +
+        '<div class="chrow">' +
+          '<div class="av big">' + (ch.avatar ? '<img src="' + esc(ch.avatar) + '" alt="">' : '') + '</div>' +
+          '<div style="flex:1;min-width:0">' +
+            '<div class="chname" dir="auto">' + esc(ch.title || name || '') + '</div>' +
+            '<div class="chsub">' + esc([ch.handle, ch.subs].filter(Boolean).join(' · ')) + '</div>' +
+          '</div>' +
+          '<button class="subbtn' + (subbed ? ' on' : '') + '" id="subbtn">' + (subbed ? 'متابع' : 'متابعة') + '</button>' +
+        '</div>' +
+        (ch.description ? '<div class="chdesc" dir="auto">' + esc(ch.description.slice(0, 160)) + '</div>' : '');
+
+      var btn = document.getElementById('subbtn');
+      if (btn) btn.addEventListener('click', function () {
+        var on = toggleSub(ch);
+        btn.classList.toggle('on', on);
+        btn.textContent = on ? 'متابع' : 'متابعة';
+      });
+
+      grid.innerHTML = '';
+      if (!append((j.items || []).map(mapWorker))) grid.innerHTML = '<div class="empty">لا فيديوهات</div>';
+      next = j.next || '';
+      if (next) watchMore(grid, more);
+    }).catch(function () { fail(grid, function () { renderChannel(id, name); }); });
+  }
 
   /* ---------------- refresh ---------------- */
 
