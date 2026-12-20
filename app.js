@@ -873,7 +873,7 @@
     if (path === '/auth') {
       var sidv = params.get('sid') || '';
       if (sidv) setSid(sidv);
-      return renderAuthResult();
+      return renderAuthResult(params.get('error') || '');
     }
     if (path === '/n') return renderNotifs();
     if (path === '/me') return renderMe();
@@ -1155,10 +1155,22 @@
       .then(function (r) { return r.json(); });
   }
 
-  function renderAuthResult() {
+  function renderAuthResult(errCode) {
     setView('auth');
     chips.style.display = 'none';
     var sid = getSid();
+    if (errCode) {
+      var why = /access_denied|admin_policy|disallowed/i.test(errCode)
+        ? 'غوغل رفض الدخول لهاد الحساب. التطبيق مسجل فمشروع Google ديال حساب آخر، ومشروع من نوع Personal كيسمح غير للحساب اللي دارو.'
+        : 'غوغل رفض الدخول. عاود جرب.';
+      view.innerHTML = '<div class="authres"><div class="acard">' +
+        '<div class="anote" dir="auto">' + esc(why) + '</div>' +
+        '<div class="anote" style="opacity:.6;font-size:9px" dir="ltr">' + esc(errCode) + '</div>' +
+        '<div class="abtns"><button class="subbtn" id="again">عاود الدخول</button></div></div></div>';
+      var ag0 = document.getElementById('again');
+      if (ag0) ag0.addEventListener('click', signIn);
+      return;
+    }
     view.innerHTML = '<div class="authres"><div class="acard"><div class="spin" style="margin:22px auto"></div></div></div>';
     var box = view.querySelector('.acard');
     function again() {
