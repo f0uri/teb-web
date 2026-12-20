@@ -141,6 +141,9 @@ function fromLockup(d) {
       if (p.text && p.text.content) parts.push(p.text.content);
     });
   });
+  const clean = function (x) {
+    return String(x || '').split(' - ')[0].replace(/\u062a\u0634\u063a\u064a\u0644 \u0641\u064a\u062f\u064a\u0648 Shorts/g, '').trim();
+  };
   const srcs = ((((d.contentImage || {}).thumbnailViewModel || {}).image) || {}).sources || [];
   const thumb = srcs.length ? srcs[srcs.length - 1].url : '';
   let duration = -1;
@@ -150,10 +153,10 @@ function fromLockup(d) {
   return {
     id: d.contentId,
     title: title,
-    channel: parts[0] || '',
+    channel: clean(parts[0]),
     channelId: '',
-    views: parts[1] || '',
-    published: parts[2] || '',
+    views: clean(parts[1]),
+    published: clean(parts[2]),
     duration: duration,
     live: false,
     thumb: thumb,
@@ -195,6 +198,8 @@ function fromShortsLockup(d) {
     if (/مشاهدة|views/.test(bits[i])) { views = bits[i]; break; }
   }
   title = title.replace(/\s*[-–]\s*$/, '');
+  views = String(views || '').split(' - ')[0].replace(/\u062a\u0634\u063a\u064a\u0644 \u0641\u064a\u062f\u064a\u0648 Shorts/g, '').trim();
+  title = String(title || '').split(' - ')[0].trim();
   return {
     id: id,
     title: title,

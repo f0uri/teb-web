@@ -345,7 +345,7 @@
   function loadPersonal(seeds) {
     var jobs = [];
     seeds.forEach(function (sd) {
-      jobs.push(worker('/api/related?id=' + encodeURIComponent(sd.id)).then(function (j) {
+      jobs.push(worker('/api/related?id=' + encodeURIComponent(sd.id) + '&cv=2').then(function (j) {
         return (j.items || []).map(mapWorker);
       }).catch(function () { return []; }));
     });
