@@ -72,7 +72,31 @@
 
   function embed(id, extra) {
     return 'https://www.youtube-nocookie.com/embed/' + id +
-      '?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&fs=1&color=white' + (extra || '');
+      '?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&fs=1&color=white' +
+      '&enablejsapi=1&origin=' + encodeURIComponent(location.origin) + (extra || '');
+  }
+
+  /* one audio source at a time: pause and mute every other player */
+  function yt(iframe, func) {
+    try {
+      iframe.contentWindow.postMessage(JSON.stringify({ event: 'command', func: func, args: [] }), '*');
+    } catch (e) {}
+  }
+  function players() {
+    return Array.prototype.slice.call(document.querySelectorAll('iframe[data-yt]'));
+  }
+  function pauseOthers(keep) {
+    players().forEach(function (f) {
+      if (f === keep) return;
+      yt(f, 'pauseVideo');
+      yt(f, 'mute');
+    });
+  }
+  function stopAll() {
+    players().forEach(function (f) {
+      yt(f, 'pauseVideo');
+      yt(f, 'mute');
+    });
   }
 
   /* ---------------- data ---------------- */
@@ -329,13 +353,18 @@
     chips.style.display = 'none';
 
     view.innerHTML =
-      '<div class="player"><iframe src="' + embed(id) + '" title="TEB" allow="autoplay; encrypted-media; picture-in-picture; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>' +
+      '<div class="player"><iframe data-yt="1" src="' + embed(id) + '" title="TEB" allow="autoplay; encrypted-media; picture-in-picture; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>' +
       '<a class="back" href="#/" aria-label="رجوع"><svg viewBox="0 0 24 24"><path d="M9 5 L16 12 L9 19" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>' +
       '<div class="wbody" id="wbody"><div class="sk l" style="width:70%;height:11px"></div><div class="sk l" style="width:40%"></div></div>' +
       '<div id="wrel"></div>';
 
     var body = document.getElementById('wbody');
     var rel = document.getElementById('wrel');
+    var wf = document.querySelector('.player iframe');
+    if (wf) {
+      pauseOthers(wf);
+      wf.addEventListener('load', function () { pauseOthers(wf); });
+    }
 
     function paint(title, author, avatar) {
       body.innerHTML =
@@ -410,22 +439,37 @@
 
       box.innerHTML = all.map(function (v) {
         return '<section class="short" data-id="' + v.id + '">' +
-          '<iframe data-src="' + embed(v.id) + '" title="TEB" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen loading="lazy"></iframe>' +
+          '<iframe data-yt="1" data-src="' + embed(v.id) + '" title="TEB" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>' +
           '<div class="sinfo"><div class="st">' + esc(v.title) + '</div><div class="sc">' + esc(v.channel) + '</div></div>' +
           '</section>';
       }).join('');
 
+      var active = null;
+      function activate(f) {
+        if (!f) return;
+        if (!f.src && f.dataset.src) f.src = f.dataset.src;
+        pauseOthers(f);
+        active = f;
+        yt(f, 'unMute');
+        yt(f, 'playVideo');
+        setTimeout(function () { if (active === f) { yt(f, 'unMute'); yt(f, 'playVideo'); } }, 700);
+      }
       if ('IntersectionObserver' in window) {
         var io = new IntersectionObserver(function (entries) {
           entries.forEach(function (en) {
             var f = en.target.querySelector('iframe');
             if (!f) return;
-            if (en.isIntersecting && !f.src && f.dataset.src) f.src = f.dataset.src;
+            if (en.isIntersecting && en.intersectionRatio >= 0.55) activate(f);
+            else if (en.intersectionRatio < 0.1) {
+              yt(f, 'pauseVideo'); yt(f, 'mute');
+              if (active === f) active = null;
+            }
           });
-        }, { root: box, rootMargin: '120% 0px' });
+        }, { root: box, threshold: [0, 0.1, 0.55] });
         Array.prototype.forEach.call(box.querySelectorAll('.short'), function (s) { io.observe(s); });
       } else {
-        Array.prototype.forEach.call(box.querySelectorAll('iframe'), function (f) { f.src = f.dataset.src; });
+        var first = box.querySelector('iframe');
+        if (first) activate(first);
       }
     }).catch(function () { fail(box, function () { renderShorts(q); }); });
   }
@@ -441,6 +485,7 @@
   }
 
   function route() {
+    stopAll();
     var h = location.hash.replace(/^#/, '') || '/';
     var qi = h.indexOf('?');
     var path = qi >= 0 ? h.slice(0, qi) : h;
@@ -455,6 +500,8 @@
   }
 
   window.addEventListener('hashchange', route);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) stopAll(); });
+  window.addEventListener('pagehide', stopAll);
 
   /* ---------------- pwa ---------------- */
 
