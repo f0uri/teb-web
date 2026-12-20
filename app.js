@@ -872,8 +872,7 @@
     if (path === '/auth') {
       var sidv = params.get('sid') || '';
       if (sidv) setSid(sidv);
-      location.hash = '#/n';
-      return;
+      return renderAuthResult();
     }
     if (path === '/n') return renderNotifs();
     if (path === '/me') return renderMe();
@@ -970,7 +969,7 @@
           '<div class="chrow">' +
             '<div class="av">' + (me.avatar ? '<img src="' + esc(me.avatar) + '" alt="">' : '') + '</div>' +
             '<div style="flex:1;min-width:0"><div class="wn" dir="auto">' + esc(me.title || '') + '</div>' +
-            '<div class="wm2">' + esc(me.subs ? Number(me.subs).toLocaleString('ar') + ' مشترك' : '') + '</div></div>' +
+            '<div class="wm2" id="asub">' + esc(me.subs ? Number(me.subs).toLocaleString('ar') + ' مشترك' : '') + '</div></div>' +
             '<button class="subbtn on" id="signout">خروج</button>' +
           '</div>';
         var so = document.getElementById('signout');
@@ -985,6 +984,9 @@
     if (sid) {
       meGet('/api/me/subscriptions').then(function (j) {
         var chans = (j.items || []);
+        var tot = j.total != null ? Number(j.total) : chans.length;
+        var el = document.getElementById('asub');
+        if (el && !j.error) el.textContent = Number(tot).toLocaleString('ar') + ' اشتراك';
         if (!chans.length) return;
         var strip = '<div class="sec">اشتراكاتك</div><div class="chips" style="position:static;height:auto;padding:0 var(--pad);margin-bottom:6px">' +
           chans.slice(0, 14).map(function (c) {
@@ -1116,6 +1118,54 @@
     var qs = Object.keys(params || {}).map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
     return fetch(API + path + '?sid=' + encodeURIComponent(sid) + (qs ? '&' + qs : ''), { method: 'POST', credentials: 'omit' })
       .then(function (r) { return r.json(); });
+  }
+
+  function renderAuthResult() {
+    setView('auth');
+    chips.style.display = 'none';
+    var sid = getSid();
+    view.innerHTML = '<div class="authres"><div class="acard"><div class="spin" style="margin:22px auto"></div></div></div>';
+    var box = view.querySelector('.acard');
+    function again() {
+      box.innerHTML = '<div class="anote">ما قدرناش ندخلو. عاود جرب.</div>' +
+        '<div class="abtns"><button class="subbtn" id="again">عاود الدخول</button></div>';
+      var a = document.getElementById('again');
+      if (a) a.addEventListener('click', signIn);
+    }
+    if (!sid) { again(); return; }
+    worker('/api/auth/me?sid=' + encodeURIComponent(sid)).then(function (me) {
+      if (!me || !me.signedIn) { setSid(''); again(); return; }
+      Promise.all([
+        meGet('/api/me/subscriptions').catch(function () { return { error: 'net' }; }),
+        meGet('/api/me/playlists').catch(function () { return { error: 'net' }; })
+      ]).then(function (res) {
+        var subs = res[0] || {}, pls = res[1] || {};
+        var nSubs = subs.total != null ? Number(subs.total) : (subs.items || []).length;
+        var nPls = pls.total != null ? Number(pls.total) : (pls.items || []).length;
+        var subsTxt = subs.error ? 'تعذر' : Number(nSubs).toLocaleString('ar');
+        var plsTxt = pls.error ? 'تعذر' : Number(nPls).toLocaleString('ar');
+        var warn = (!subs.error && !nSubs)
+          ? '<div class="awarn">هاد الحساب ما لقيناش فيه حتى اشتراك. يمكن ماشي هو الحساب اللي كتستعمل فـYouTube.</div>'
+          : '';
+        box.innerHTML =
+          '<div class="chrow"><div class="av big">' + (me.avatar ? '<img src="' + esc(me.avatar) + '" alt="">' : '') + '</div>' +
+            '<div style="flex:1;min-width:0"><div class="chname" dir="auto">' + esc(me.title || '') + '</div>' +
+            '<div class="chsub">تم الدخول</div></div></div>' +
+          '<div class="astats">' +
+            '<div class="ast"><div class="asn">' + esc(subsTxt) + '</div><div class="asl">اشتراك</div></div>' +
+            '<div class="ast"><div class="asn">' + esc(plsTxt) + '</div><div class="asl">قائمة تشغيل</div></div>' +
+          '</div>' + warn +
+          '<div class="abtns"><button class="subbtn" id="goSubs">الاشتراكات</button>' +
+          '<button class="subbtn on" id="goPl">قوائمي</button>' +
+          '<button class="subbtn on" id="goHome">الرئيسية</button></div>';
+        var gs = document.getElementById('goSubs');
+        if (gs) gs.addEventListener('click', function () { location.hash = '#/n'; });
+        var gp = document.getElementById('goPl');
+        if (gp) gp.addEventListener('click', function () { location.hash = '#/me'; });
+        var gh = document.getElementById('goHome');
+        if (gh) gh.addEventListener('click', function () { location.hash = '#/'; });
+      });
+    }).catch(again);
   }
 
   function renderMe() {

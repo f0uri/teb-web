@@ -228,3 +228,15 @@ body[data-view="search"] main{padding-top:calc(var(--top) + 52px + 108px)}
 .cbox{display:flex;gap:6px;padding:0 var(--pad) 8px}
 .cbox input{flex:1;min-width:0;height:32px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid var(--line);color:#fff;padding:0 12px;font:inherit;font-size:11px;outline:none}
 .cbox button{flex:0 0 auto;height:32px;padding:0 14px;border-radius:999px;background:var(--red);color:#fff;font-size:11px;font-weight:600}
+
+/* ---------- sign-in result ---------- */
+.authres{padding:16px var(--pad)}
+.acard{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:16px;box-shadow:0 12px 34px rgba(0,0,0,.45)}
+.astats{display:flex;gap:8px;margin:14px 0 10px}
+.ast{flex:1;background:var(--card2);border-radius:16px;padding:10px 12px;text-align:center}
+.asn{font-size:16px;font-weight:700;letter-spacing:-.3px;line-height:1.2}
+.asl{font-size:9px;color:var(--muted);margin-top:3px}
+.awarn{font-size:10px;color:#FF6B7D;background:rgba(250,45,72,.1);border:1px solid rgba(250,45,72,.25);border-radius:14px;padding:9px 11px;margin-bottom:10px;line-height:1.6}
+.anote{font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.6}
+.abtns{display:flex;gap:8px;flex-wrap:wrap}
+.abtns .subbtn{height:32px}

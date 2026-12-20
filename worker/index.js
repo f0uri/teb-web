@@ -790,7 +790,8 @@ function channelFromSub(item) {
 async function mySubscriptions(cfg, sid) {
   const r = await ytApi(cfg, sid, 'subscriptions?part=snippet&mine=true&maxResults=50&order=alphabetical');
   if (r.error) return { error: r.error };
-  return { items: (r.data.items || []).map(channelFromSub) };
+  const subsItems = (r.data.items || []).map(channelFromSub);
+  return { items: subsItems, total: (r.data.pageInfo && r.data.pageInfo.totalResults != null) ? r.data.pageInfo.totalResults : subsItems.length };
 }
 
 async function myPlaylists(cfg, sid) {
