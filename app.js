@@ -390,7 +390,7 @@
 
     var queries = q ? [q] : ['#shorts', 'شورتس', 'tiktok', 'reels', 'satisfying'];
     Promise.all(queries.map(function (t) {
-      return api('/search?q=' + encodeURIComponent(t) + '&filter=videos').then(norm).catch(function () { return []; });
+      return api('/search?q=' + encodeURIComponent(t) + '&filter=videos').then(function (d) { return norm(d.items); }).catch(function () { return []; });
     })).then(function (lists) {
       var all = [];
       var seen = Object.create(null);
