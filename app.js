@@ -704,7 +704,6 @@
         '</div>' +
         '<div class="acts">' +
           '<button class="act" id="share"><svg viewBox="0 0 24 24"><path d="M12 3v12M12 3l-4 4M12 3l4 4M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>مشاركة</button>' +
-          '<button class="act" id="qual">الجودة: تلقائي</button>' +
           '<a class="act" href="https://www.youtube.com/watch?v=' + id + '" target="_blank" rel="noopener"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>يوتيوب</a>' +
         '</div>';
 
@@ -712,26 +711,6 @@
         if (location.hash.indexOf(id) < 0) return;
         recordWatch({ id: id, title: title, channel: channel });
       }, 12000);
-
-      var qbtn = document.getElementById('qual');
-      if (qbtn) {
-        var QL = ['تلقائي', '1080p', '720p', '480p', '360p'];
-        var QV = ['default', 'hd1080', 'hd720', 'large', 'medium'];
-        var qi = 0;
-        try { qi = parseInt(localStorage.getItem('teb:q') || '0', 10) || 0; } catch (e) {}
-        qbtn.textContent = 'الجودة: ' + QL[qi];
-        qbtn.addEventListener('click', function () {
-          qi = (qi + 1) % QL.length;
-          try { localStorage.setItem('teb:q', String(qi)); } catch (e) {}
-          qbtn.textContent = 'الجودة: ' + QL[qi];
-          var f = document.querySelector('.player iframe');
-          if (f) {
-            try {
-              f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'setPlaybackQuality', args: [QV[qi]] }), '*');
-            } catch (e) {}
-          }
-        });
-      }
 
       loadComments();
 
