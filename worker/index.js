@@ -537,6 +537,233 @@ function searchParams(sort, date, dur) {
   return btoa(bin);
 }
 
+
+/* ---------- Google OAuth (phase 2) ----------
+ * The browser never sees a Google token. It gets a random session id, and the
+ * refresh token lives in KV under that id. Every authenticated call re-mints an
+ * access token here.
+ */
+
+const SCOPES = 'openid email profile https://www.googleapis.com/auth/youtube.force-ssl';
+const APP_RETURN = 'https://f0uri.github.io/teb-web/#/auth';
+
+function b64url(buf) {
+  let s = '';
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function randomId(n) {
+  const a = new Uint8Array(n || 24);
+  crypto.getRandomValues(a);
+  return b64url(a.buffer);
+}
+
+function redirect(url) {
+  return new Response(null, { status: 302, headers: { Location: url } });
+}
+
+function jsonErr(code, msg) {
+  return new Response(JSON.stringify({ error: msg }), {
+    status: code,
+    headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, CORS)
+  });
+}
+
+function authConfig(env) {
+  var store = null;
+  if (env.AUTH) {
+    store = {
+      async put(k, v) { await env.AUTH.put(k, v, { expirationTtl: 60 * 60 * 24 * 30 }); },
+      async get(k) { return await env.AUTH.get(k); },
+      async del(k) { await env.AUTH.delete(k); }
+    };
+  } else if (env.SESSIONS) {
+    store = {
+      async put(k, v) { await env.SESSIONS.get(env.SESSIONS.idFromName(k)).fetch('https://do/put', { method: 'PUT', body: v }); },
+      async get(k) { const r = await env.SESSIONS.get(env.SESSIONS.idFromName(k)).fetch('https://do/get'); return r.ok ? await r.text() : null; },
+      async del(k) { await env.SESSIONS.get(env.SESSIONS.idFromName(k)).fetch('https://do/del', { method: 'DELETE' }); }
+    };
+  }
+  return { id: env.GOOGLE_CLIENT_ID || '', secret: env.GOOGLE_CLIENT_SECRET || '', store: store };
+}
+
+export class Sessions {
+  constructor(state) { this.state = state; }
+  async fetch(req) {
+    const u = new URL(req.url);
+    if (req.method === 'PUT') {
+      await this.state.storage.put('sess', await req.text());
+      return new Response('ok');
+    }
+    if (req.method === 'DELETE') {
+      await this.state.storage.deleteAll();
+      return new Response('ok');
+    }
+    const v = await this.state.storage.get('sess');
+    return v ? new Response(v) : new Response('', { status: 404 });
+  }
+}
+
+async function hmac(secret, msg) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(msg));
+  return b64url(sig);
+}
+
+async function makeState(secret) {
+  const ts = String(Date.now());
+  return ts + '.' + (await hmac(secret, 'teb-state:' + ts));
+}
+
+async function checkState(secret, state) {
+  const parts = String(state || '').split('.');
+  if (parts.length !== 2) return false;
+  const ts = parseInt(parts[0], 10);
+  if (!ts || Date.now() - ts > 10 * 60 * 1000) return false;
+  const want = await hmac(secret, 'teb-state:' + ts);
+  if (want.length !== parts[1].length) return false;
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ parts[1].charCodeAt(i);
+  return diff === 0;
+}
+
+async function authStart(url, env) {
+  const cfg = authConfig(env);
+  if (!cfg.id || !cfg.secret) return jsonErr(503, 'oauth not configured');
+  const state = await makeState(cfg.secret);
+  const redirectUri = url.origin + '/api/auth/callback';
+  const u = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  u.searchParams.set('client_id', cfg.id);
+  u.searchParams.set('redirect_uri', redirectUri);
+  u.searchParams.set('response_type', 'code');
+  u.searchParams.set('scope', SCOPES);
+  u.searchParams.set('access_type', 'offline');
+  u.searchParams.set('prompt', 'consent');
+  u.searchParams.set('include_granted_scopes', 'true');
+  u.searchParams.set('state', state);
+  return redirect(u.toString());
+}
+
+async function authCallback(url, env) {
+  const cfg = authConfig(env);
+  if (!cfg.id || !cfg.secret) return jsonErr(503, 'oauth not configured');
+  const state = url.searchParams.get('state') || '';
+  const code = url.searchParams.get('code') || '';
+  const err = url.searchParams.get('error') || '';
+
+  if (err) return redirect(APP_RETURN + '?error=' + encodeURIComponent(err));
+  if (!state || !code) return jsonErr(400, 'missing state or code');
+
+  if (!(await checkState(cfg.secret, state))) return jsonErr(400, 'bad state');
+
+  const redirectUri = url.origin + '/api/auth/callback';
+  const body = new URLSearchParams({
+    code: code,
+    client_id: cfg.id,
+    client_secret: cfg.secret,
+    redirect_uri: redirectUri,
+    grant_type: 'authorization_code'
+  });
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString()
+  });
+  const tok = await r.json();
+  if (!r.ok || !tok.refresh_token) {
+    return redirect(APP_RETURN + '?error=' + encodeURIComponent(tok.error || 'exchange_failed'));
+  }
+
+  if (!cfg.store) return jsonErr(503, 'session store not configured');
+  const sid = randomId(24);
+  await cfg.store.put(sid, JSON.stringify({
+    refresh: tok.refresh_token,
+    scope: tok.scope || '',
+    created: Date.now()
+  }));
+
+  return redirect(APP_RETURN + '?sid=' + encodeURIComponent(sid));
+}
+
+async function accessToken(cfg, sid) {
+  const raw = await cfg.store.get(sid);
+  if (!raw) return { error: 'no session' };
+  let sess;
+  try { sess = JSON.parse(raw); } catch (e) { return { error: 'bad session' }; }
+  const body = new URLSearchParams({
+    client_id: cfg.id,
+    client_secret: cfg.secret,
+    refresh_token: sess.refresh,
+    grant_type: 'refresh_token'
+  });
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString()
+  });
+  const j = await r.json();
+  if (!r.ok || !j.access_token) return { error: j.error || 'refresh_failed' };
+  return { token: j.access_token, sess: sess };
+}
+
+async function authMe(url, env) {
+  const cfg = authConfig(env);
+  if (!cfg.store) return jsonErr(503, 'oauth not configured');
+  const sid = url.searchParams.get('sid') || '';
+  if (!sid) return jsonErr(401, 'no session');
+  const raw = await cfg.store.get(sid);
+  if (!raw) return jsonErr(401, 'no session');
+  let sess = null;
+  try { sess = JSON.parse(raw); } catch (e) { return jsonErr(401, 'no session'); }
+  if (sess.prof && Date.now() - (sess.profAt || 0) < 10 * 60 * 1000) {
+    return new Response(JSON.stringify(sess.prof), {
+      headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, CORS)
+    });
+  }
+  const t = await accessToken(cfg, sid);
+  if (!t.token) return jsonErr(401, t.error);
+  const r = await fetch('https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true', {
+    headers: { Authorization: 'Bearer ' + t.token }
+  });
+  const j = await r.json();
+  const item = (j.items && j.items[0]) || null;
+  const out = item
+    ? {
+        signedIn: true,
+        channelId: item.id,
+        title: (item.snippet && item.snippet.title) || '',
+        avatar: (item.snippet && item.snippet.thumbnails && item.snippet.thumbnails.default && item.snippet.thumbnails.default.url) || '',
+        subs: (item.statistics && item.statistics.subscriberCount) || ''
+      }
+    : { signedIn: false };
+  sess.prof = out;
+  sess.profAt = Date.now();
+  await cfg.store.put(sid, JSON.stringify(sess));
+  return new Response(JSON.stringify(out), {
+    headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, CORS)
+  });
+}
+
+async function authLogout(url, env) {
+  const cfg = authConfig(env);
+  if (!cfg.store) return jsonErr(503, 'oauth not configured');
+  const sid = url.searchParams.get('sid') || '';
+  if (!sid) return jsonErr(401, 'no session');
+  const raw = await cfg.store.get(sid);
+  if (raw) {
+    try {
+      const sess = JSON.parse(raw);
+      await fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(sess.refresh), { method: 'POST' });
+    } catch (e) {}
+    await cfg.store.del(sid);
+  }
+  return new Response(JSON.stringify({ ok: true }), {
+    headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, CORS)
+  });
+}
+
 /* ---------- http ---------- */
 
 function json(data, maxAge, noStore) {
@@ -634,6 +861,10 @@ export default {
         return cached(req, ctx2, await video(id, hl, gl), 1800, nocache);
       }
       if (path === '/api/health') return json({ ok: true, at: new Date().toISOString() }, 0);
+      if (path === '/api/auth/start') return authStart(url, env);
+      if (path === '/api/auth/callback') return authCallback(url, env);
+      if (path === '/api/auth/me') return authMe(url, env);
+      if (path === '/api/auth/logout') return authLogout(url, env);
       return json({ error: 'not found' }, 0);
     } catch (e) {
       return new Response(JSON.stringify({ error: String(e && e.message || e) }), {

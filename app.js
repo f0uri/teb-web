@@ -843,6 +843,12 @@
     var params = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
 
     if (path === '/' || path === '') return renderHome();
+    if (path === '/auth') {
+      var sidv = params.get('sid') || '';
+      if (sidv) setSid(sidv);
+      location.hash = '#/n';
+      return;
+    }
     if (path === '/n') return renderNotifs();
     var mc = /^\/c\/(UC[\w-]{20,})$/.exec(path);
     if (mc) return renderChannel(mc[1], '');
@@ -857,6 +863,31 @@
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', function () { if (document.hidden) stopAll(); });
   window.addEventListener('pagehide', stopAll);
+
+  /* ---------------- sign-in (Google, server-side tokens) ---------------- */
+
+  var SIDKEY = 'teb:sid';
+
+  function getSid() {
+    try { return localStorage.getItem(SIDKEY) || ''; } catch (e) { return ''; }
+  }
+  function setSid(v) {
+    try {
+      if (v) localStorage.setItem(SIDKEY, v);
+      else localStorage.removeItem(SIDKEY);
+    } catch (e) {}
+  }
+  function signIn() {
+    location.href = API + '/api/auth/start';
+  }
+  function signOut() {
+    var sid = getSid();
+    setSid('');
+    if (sid) {
+      fetch(API + '/api/auth/logout?sid=' + encodeURIComponent(sid), { credentials: 'omit' }).catch(function () {});
+    }
+    renderNotifs();
+  }
 
   /* ---------------- subscriptions (local) ---------------- */
 
@@ -890,12 +921,43 @@
   function renderNotifs() {
     setView('notifs');
     chips.style.display = 'none';
+    var sid = getSid();
+    var head = '<div class="acct" id="acct">' +
+      (sid
+        ? '<div class="spin" style="margin:6px auto"></div>'
+        : '<button class="subbtn" id="signin">تسجيل الدخول بحساب Google</button>') +
+      '</div>';
     var list = getSubs();
+    view.innerHTML = head + '<div id="nlist"></div>';
+
+    var acct = document.getElementById('acct');
+    if (!sid) {
+      var si = document.getElementById('signin');
+      if (si) si.addEventListener('click', signIn);
+    } else {
+      worker('/api/auth/me?sid=' + encodeURIComponent(sid)).then(function (me) {
+        if (!me || !me.signedIn) { setSid(''); renderNotifs(); return; }
+        acct.innerHTML =
+          '<div class="chrow">' +
+            '<div class="av">' + (me.avatar ? '<img src="' + esc(me.avatar) + '" alt="">' : '') + '</div>' +
+            '<div style="flex:1;min-width:0"><div class="wn" dir="auto">' + esc(me.title || '') + '</div>' +
+            '<div class="wm2">' + esc(me.subs ? Number(me.subs).toLocaleString('ar') + ' مشترك' : '') + '</div></div>' +
+            '<button class="subbtn on" id="signout">خروج</button>' +
+          '</div>';
+        var so = document.getElementById('signout');
+        if (so) so.addEventListener('click', signOut);
+      }).catch(function () {
+        acct.innerHTML = '<button class="subbtn" id="signin2">تسجيل الدخول بحساب Google</button>';
+        var si2 = document.getElementById('signin2');
+        if (si2) si2.addEventListener('click', signIn);
+      });
+    }
+
     if (!list.length) {
-      view.innerHTML = '<div class="empty">لا اشتراكات</div>';
+      document.getElementById('nlist').innerHTML = '<div class="empty">لا اشتراكات</div>';
       return;
     }
-    view.innerHTML = '<div id="nlist"><div class="spin"></div></div>';
+    document.getElementById('nlist').innerHTML = '<div class="spin"></div>';
     var box = document.getElementById('nlist');
     var seen = getSeen();
     Promise.all(list.slice(0, 8).map(function (c) {
