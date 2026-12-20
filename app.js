@@ -53,6 +53,23 @@
     if (mi >= 1) return 'قبل ' + Math.floor(mi) + ' دقيقة';
     return 'الآن';
   }
+  function oembed(id) {
+    var key = 'oe:' + id;
+    var c = readCache(key);
+    if (c && Date.now() - c.t < 86400000) return Promise.resolve(c.v);
+    return fetch('https://www.youtube.com/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id) + '&format=json', {
+      credentials: 'omit'
+    }).then(function (r) {
+      if (!r.ok) throw new Error('oembed ' + r.status);
+      return r.json();
+    }).then(function (v) {
+      var rec = { t: Date.now(), v: v };
+      mem[key] = rec;
+      try { localStorage.setItem('teb:c:' + key, JSON.stringify(rec)); } catch (e) {}
+      return v;
+    });
+  }
+
   function embed(id, extra) {
     return 'https://www.youtube-nocookie.com/embed/' + id +
       '?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&fs=1&color=white' + (extra || '');
@@ -321,34 +338,38 @@
     var body = document.getElementById('wbody');
     var rel = document.getElementById('wrel');
 
-    api('/streams/' + id, 10 * 60 * 1000).then(function (s) {
-      var meta = [s.views >= 0 ? num(s.views) : '', s.uploaded > 0 ? ago(s.uploaded) : '', s.likes > 0 ? num(s.likes).replace('مشاهدة', 'إعجاب') : '']
-        .filter(Boolean).join(' · ');
+    function paint(title, author, avatar) {
       body.innerHTML =
-        '<div class="wt">' + esc(s.title) + '</div>' +
+        '<div class="wt">' + esc(title) + '</div>' +
         '<div class="wrow">' +
-          '<div class="av">' + (s.uploaderAvatar ? '<img loading="lazy" src="' + esc(s.uploaderAvatar) + '" alt="">' : '') + '</div>' +
-          '<div style="min-width:0"><div class="wn">' + esc(s.uploader || '') + '</div><div class="wm2">' + esc(meta) + '</div></div>' +
+          '<div class="av">' + (avatar ? '<img loading="lazy" src="' + esc(avatar) + '" alt="">' : '') + '</div>' +
+          '<div style="min-width:0"><div class="wn">' + esc(author || '') + '</div>' +
+          '<div class="wm2"><a href="https://www.youtube.com/watch?v=' + id + '" target="_blank" rel="noopener">يوتيوب</a></div></div>' +
         '</div>' +
         '<div class="acts">' +
           '<button class="act" id="share"><svg viewBox="0 0 24 24"><path d="M12 3v12M12 3l-4 4M12 3l4 4M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>مشاركة</button>' +
-          '<a class="act" href="https://www.youtube.com/watch?v=' + id + '" target="_blank" rel="noopener"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>يوتيوب</a>' +
         '</div>';
 
       var sh = document.getElementById('share');
       if (sh) sh.addEventListener('click', function () {
         var url = 'https://youtu.be/' + id;
-        if (navigator.share) navigator.share({ title: s.title, url: url }).catch(function () {});
+        if (navigator.share) navigator.share({ title: title, url: url }).catch(function () {});
         else if (navigator.clipboard) navigator.clipboard.writeText(url);
       });
+    }
 
-      var relList = norm(s.relatedStreams || []);
-      if (relList.length) {
-        rel.innerHTML = '<div class="sec">التالي</div><div style="padding:0 var(--pad)">' +
-          relList.map(row).join('') + '</div>';
-      }
+    oembed(id).then(function (m) {
+      paint(m.title, m.author_name, '');
+      var q = (m.author_name || m.title || '').trim();
+      if (!q) return;
+      return api('/search?q=' + encodeURIComponent(q) + '&filter=videos').then(function (d) {
+        var list = norm(d.items).filter(function (v) { return v.id !== id; }).slice(0, 12);
+        if (list.length) {
+          rel.innerHTML = '<div class="sec">التالي</div><div style="padding:0 var(--pad)">' + list.map(row).join('') + '</div>';
+        }
+      });
     }).catch(function () {
-      body.innerHTML = '<div class="wt">' + esc(id) + '</div>';
+      paint(id, '');
     });
   }
 
