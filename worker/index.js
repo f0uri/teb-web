@@ -250,13 +250,16 @@ function searchBody(q, continuation, hl, gl) {
   return b;
 }
 
-async function home(cursor, env, hl, gl) {
+async function home(cursor, env, hl, gl, seed) {
   if (cursor) {
     const j = await innertube('search', searchBody(null, cursor, hl, gl));
     return { items: collect(j), next: findToken(j) };
   }
-  // first page: a few topics in parallel, interleaved, so the feed has body
-  const picks = TOPICS.slice(0, 4);
+  // first page: a few topics in parallel, interleaved, so the feed has body.
+  // the seed rotates which topics, so a refresh is not the same feed again
+  const rot = Math.abs(seed || 0) % TOPICS.length;
+  const ordered = TOPICS.slice(rot).concat(TOPICS.slice(0, rot));
+  const picks = ordered.slice(0, 4);
   const pages = await Promise.all(picks.map(function (q) {
     return innertube('search', searchBody(q, null, hl, gl)).then(function (j) {
       return { items: collect(j), token: findToken(j) };
@@ -334,13 +337,33 @@ async function video(id, hl, gl) {
 
 /* ---------- http ---------- */
 
-function json(data, maxAge) {
+function json(data, maxAge, noStore) {
   return new Response(JSON.stringify(data), {
     headers: Object.assign({
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'public, max-age=' + (maxAge || 300) + ', s-maxage=' + (maxAge || 300)
+      'Cache-Control': noStore ? 'no-store, max-age=0' : 'public, max-age=' + (maxAge || 300) + ', s-maxage=' + (maxAge || 300),
+      'x-teb-cache': 'miss'
     }, CORS)
   });
+}
+
+function cacheStore() {
+  try {
+    return (typeof caches !== 'undefined' && caches.default) ? caches.default : null;
+  } catch (e) { return null; }
+}
+
+async function cached(req, ctx2, data, maxAge, noStore) {
+  const res = json(data, maxAge, noStore);
+  const store = cacheStore();
+  if (!noStore && maxAge > 0 && store) {
+    try {
+      const p = store.put(req, res.clone());
+      if (p && p.catch) p.catch(function () {});
+      if (ctx2 && ctx2.waitUntil) ctx2.waitUntil(p);
+    } catch (e) {}
+  }
+  return res;
 }
 
 export default {
@@ -348,23 +371,45 @@ export default {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
 
+    const noStore = url.searchParams.has('r');
+    const store = cacheStore();
+    if (store && req.method === 'GET' && !noStore && url.pathname !== '/api/health') {
+      try {
+        const hit = await store.match(req);
+        if (hit) {
+          const out = new Response(hit.body, { status: 200, headers: new Headers(hit.headers) });
+          out.headers.set('x-teb-cache', 'hit');
+          return out;
+        }
+      } catch (e) {}
+    }
+
     const hl = url.searchParams.get('hl') || 'ar';
     const gl = url.searchParams.get('gl') || 'MA';
     const cursor = url.searchParams.get('cursor') || '';
+    const nocache = url.searchParams.has('r');
+    const seed = parseInt(url.searchParams.get('seed') || '0', 10) || 0;
     const path = url.pathname.replace(/\/+$/, '');
 
     try {
-      if (path === '/api/home') return json(await home(cursor, env, hl, gl), 300);
+      if (path === '/api/home') return cached(req, ctx2, await home(cursor, env, hl, gl, seed), 300, nocache);
       if (path === '/api/search') {
         const q = url.searchParams.get('q') || '';
         if (!q) return json({ items: [], next: '' });
-        return json(await search(q, cursor, hl, gl), 600);
+        return cached(req, ctx2, await search(q, cursor, hl, gl), 600, nocache);
       }
-      if (path === '/api/shorts') return json(await shorts(cursor, hl, gl), 300);
+      if (path === '/api/shorts') return cached(req, ctx2, await shorts(cursor, hl, gl), 300, nocache);
+      if (path === '/api/related') {
+        const rid = url.searchParams.get('id') || '';
+        if (!/^[A-Za-z0-9_-]{6,}$/.test(rid)) return json({ items: [] }, 0);
+        const jr = await innertube('next', { context: ctx(hl, gl), videoId: rid });
+        const rel = collect(jr).filter(function (v) { return v.id !== rid; }).slice(0, 20);
+        return cached(req, ctx2, { items: rel }, 1800, nocache);
+      }
       if (path === '/api/video') {
         const id = url.searchParams.get('id') || '';
         if (!/^[A-Za-z0-9_-]{6,}$/.test(id)) return json({ error: 'bad id' }, 0);
-        return json(await video(id, hl, gl), 1800);
+        return cached(req, ctx2, await video(id, hl, gl), 1800, nocache);
       }
       if (path === '/api/health') return json({ ok: true, at: new Date().toISOString() }, 0);
       return json({ error: 'not found' }, 0);
