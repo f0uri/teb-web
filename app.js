@@ -1172,7 +1172,7 @@
     if (errCode) {
       var why;
       if (/state_expired|incomplete/i.test(errCode)) why = 'خلص الوقت قبل ما تكمل الدخول. عاود جرب، وخلي التليفون فإيدك.';
-      else if (/access_denied|admin_policy|disallowed|blocked/i.test(errCode)) why = 'غوغل رفض الدخول لهاد الحساب. التطبيق مسجل فمشروع Google ديال حساب آخر، ومشروع من نوع Personal كيسمح غير للحساب اللي دارو.';
+      else if (/access_denied|admin_policy|disallowed|blocked/i.test(errCode)) why = 'غوغل رفض الدخول لهاد الحساب. غالبًا التطبيق مازال قيد الاختبار فـGoogle Cloud وهاد الحساب ماشي مضاف فقائمة المختبرين، ولا الحساب ماشي هو اللي دار المشروع.';
       else why = 'غوغل رفض الدخول. عاود جرب.';
       view.innerHTML = '<div class="authres"><div class="acard">' +
         '<div class="anote" dir="auto">' + esc(why) + '</div>' +
