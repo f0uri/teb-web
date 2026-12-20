@@ -80,10 +80,43 @@
   function stopAll() {
     activeFrame = null;
     players().forEach(function (f) {
+      if (miniState && f === miniState.iframe) return;
       yt(f, 'pauseVideo');
       yt(f, 'mute');
     });
   }
+  var miniState = null;
+
+  function closeMini() {
+    if (!miniState) return;
+    try { yt(miniState.iframe, 'pauseVideo'); } catch (e) {}
+    if (miniState.el && miniState.el.parentNode) miniState.el.parentNode.removeChild(miniState.el);
+    miniState = null;
+  }
+
+  function stashMini() {
+    if (document.body.dataset.view !== 'watch') return;
+    var f = document.querySelector('.player iframe');
+    if (!f) return;
+    var m = /\/w\/([A-Za-z0-9_-]{6,})/.exec(location.hash);
+    var id = m ? m[1] : '';
+    if (!id) return;
+    var t = (document.querySelector('.wt') || {}).textContent || '';
+    if (miniState && miniState.id === id) return;
+    closeMini();
+    var box = document.createElement('div');
+    box.className = 'mini';
+    box.innerHTML = '<div class="x">✕</div>';
+    box.appendChild(f);
+    document.body.appendChild(box);
+    miniState = { id: id, title: t, el: box, iframe: f };
+    activeFrame = f;
+    box.addEventListener('click', function (e) {
+      if (e.target && e.target.className === 'x') { closeMini(); return; }
+      location.hash = '#/w/' + id;
+    });
+  }
+
   function activate(f) {
     if (!f) return;
     if (!f.src && f.dataset.src) f.src = f.dataset.src;
@@ -592,8 +625,16 @@
     setView('watch');
     chips.style.display = 'none';
 
+    var reclaim = (miniState && miniState.id === id) ? miniState : null;
+    if (miniState && !reclaim) closeMini();
+    if (reclaim) {
+      var mEl = reclaim.el;
+      if (mEl && mEl.parentNode) mEl.parentNode.removeChild(mEl);
+      miniState = null;
+    }
+
     view.innerHTML =
-      '<div class="player"><iframe data-yt="1" src="' + embed(id) + '" title="TEB" allow="autoplay; encrypted-media; picture-in-picture; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>' +
+      '<div class="player" id="playerbox"><iframe data-yt="1" src="' + embed(id) + '" title="TEB" allow="autoplay; encrypted-media; picture-in-picture; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>' +
       '<a class="back" href="#/" aria-label="رجوع"><svg viewBox="0 0 24 24"><path d="M9 5 L16 12 L9 19" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>' +
       '<div class="wbody" id="wbody"><div class="sk l" style="width:70%;height:11px"></div><div class="sk l" style="width:40%"></div></div>' +
       '<div id="wrel"></div>' +
@@ -603,6 +644,10 @@
     var rel = document.getElementById('wrel');
     var com = document.getElementById('wcom');
     var wf = document.querySelector('.player iframe');
+    if (reclaim && reclaim.iframe && wf) {
+      var pb = document.getElementById('playerbox');
+      if (pb) { pb.innerHTML = ''; pb.appendChild(reclaim.iframe); wf = reclaim.iframe; }
+    }
     if (wf) {
       activeFrame = wf;
       pauseOthers(wf);
@@ -658,6 +703,7 @@
         '</div>' +
         '<div class="acts">' +
           '<button class="act" id="share"><svg viewBox="0 0 24 24"><path d="M12 3v12M12 3l-4 4M12 3l4 4M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>مشاركة</button>' +
+          '<button class="act" id="qual">الجودة: تلقائي</button>' +
           '<a class="act" href="https://www.youtube.com/watch?v=' + id + '" target="_blank" rel="noopener"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>يوتيوب</a>' +
         '</div>';
 
@@ -665,6 +711,26 @@
         if (location.hash.indexOf(id) < 0) return;
         recordWatch({ id: id, title: title, channel: channel });
       }, 12000);
+
+      var qbtn = document.getElementById('qual');
+      if (qbtn) {
+        var QL = ['تلقائي', '1080p', '720p', '480p', '360p'];
+        var QV = ['default', 'hd1080', 'hd720', 'large', 'medium'];
+        var qi = 0;
+        try { qi = parseInt(localStorage.getItem('teb:q') || '0', 10) || 0; } catch (e) {}
+        qbtn.textContent = 'الجودة: ' + QL[qi];
+        qbtn.addEventListener('click', function () {
+          qi = (qi + 1) % QL.length;
+          try { localStorage.setItem('teb:q', String(qi)); } catch (e) {}
+          qbtn.textContent = 'الجودة: ' + QL[qi];
+          var f = document.querySelector('.player iframe');
+          if (f) {
+            try {
+              f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'setPlaybackQuality', args: [QV[qi]] }), '*');
+            } catch (e) {}
+          }
+        });
+      }
 
       loadComments();
 
@@ -788,6 +854,7 @@
   }
 
   function route() {
+    if (document.body.dataset.view === 'watch') stashMini();
     stopAll();
     unwatchMore();
     var h = location.hash.replace(/^#/, '') || '/';
