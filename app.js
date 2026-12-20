@@ -1170,9 +1170,10 @@
     chips.style.display = 'none';
     var sid = getSid();
     if (errCode) {
-      var why = /access_denied|admin_policy|disallowed/i.test(errCode)
-        ? 'غوغل رفض الدخول لهاد الحساب. التطبيق مسجل فمشروع Google ديال حساب آخر، ومشروع من نوع Personal كيسمح غير للحساب اللي دارو.'
-        : 'غوغل رفض الدخول. عاود جرب.';
+      var why;
+      if (/state_expired|incomplete/i.test(errCode)) why = 'خلص الوقت قبل ما تكمل الدخول. عاود جرب، وخلي التليفون فإيدك.';
+      else if (/access_denied|admin_policy|disallowed|blocked/i.test(errCode)) why = 'غوغل رفض الدخول لهاد الحساب. التطبيق مسجل فمشروع Google ديال حساب آخر، ومشروع من نوع Personal كيسمح غير للحساب اللي دارو.';
+      else why = 'غوغل رفض الدخول. عاود جرب.';
       view.innerHTML = '<div class="authres"><div class="acard">' +
         '<div class="anote" dir="auto">' + esc(why) + '</div>' +
         '<div class="anote" style="opacity:.6;font-size:9px" dir="ltr">' + esc(errCode) + '</div>' +

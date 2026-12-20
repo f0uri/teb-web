@@ -621,7 +621,7 @@ async function checkState(secret, state) {
   const parts = String(state || '').split('.');
   if (parts.length !== 2) return false;
   const ts = parseInt(parts[0], 10);
-  if (!ts || Date.now() - ts > 10 * 60 * 1000) return false;
+  if (!ts || Date.now() - ts > 60 * 60 * 1000) return false;
   const want = await hmac(secret, 'teb-state:' + ts);
   if (want.length !== parts[1].length) return false;
   let diff = 0;
@@ -654,9 +654,8 @@ async function authCallback(url, env) {
   const err = url.searchParams.get('error') || '';
 
   if (err) return redirect(APP_RETURN + '?error=' + encodeURIComponent(err));
-  if (!state || !code) return jsonErr(400, 'missing state or code');
-
-  if (!(await checkState(cfg.secret, state))) return jsonErr(400, 'bad state');
+  if (!state || !code) return redirect(APP_RETURN + '?error=incomplete');
+  if (!(await checkState(cfg.secret, state))) return redirect(APP_RETURN + '?error=state_expired');
 
   const redirectUri = url.origin + '/api/auth/callback';
   const body = new URLSearchParams({
